@@ -265,11 +265,28 @@ struct MixerView: View {
 
     private func nowPlayingCard(_ np: NowPlayingInfo) -> some View {
         HStack(spacing: 10) {
-            Image(systemName: "music.note")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.green)
-                .frame(width: 26, height: 26)
-                .background(.green.opacity(0.14), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            Group {
+                if let urlStr = np.artworkURL, let url = URL(string: urlStr) {
+                    AsyncImage(url: url) { phase in
+                        if let image = phase.image {
+                            image
+                                .resizable()
+                                .aspectRatio(contentMode: .fill)
+                        } else {
+                            artworkPlaceholder
+                        }
+                    }
+                } else {
+                    artworkPlaceholder
+                }
+            }
+            .frame(width: 32, height: 32)
+            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(.primary.opacity(0.12), lineWidth: 0.75)
+            )
+            .shadow(color: .black.opacity(0.2), radius: 3, y: 1)
 
             VStack(alignment: .leading, spacing: 1) {
                 Text(np.title)
@@ -316,6 +333,15 @@ struct MixerView: View {
         .padding(.vertical, 7)
         .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(.primary.opacity(0.04)))
         .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(.primary.opacity(0.08), lineWidth: 0.75))
+    }
+
+    private var artworkPlaceholder: some View {
+        ZStack {
+            Color.green.opacity(0.14)
+            Image(systemName: "music.note")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.green)
+        }
     }
 
     private var profileBar: some View {

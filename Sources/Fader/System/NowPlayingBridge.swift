@@ -9,9 +9,9 @@ enum NowPlayingBridge {
             if application "Spotify" is running then
                 tell application "Spotify"
                     if player state is playing then
-                        return (name of current track) & "|||" & (artist of current track) & "|||playing"
+                        return (name of current track) & "|||" & (artist of current track) & "|||playing|||" & (artwork url of current track)
                     else if player state is paused then
-                        return (name of current track) & "|||" & (artist of current track) & "|||paused"
+                        return (name of current track) & "|||" & (artist of current track) & "|||paused|||" & (artwork url of current track)
                     end if
                 end tell
             end if
@@ -59,11 +59,13 @@ enum NowPlayingBridge {
     private static func parse(_ output: String, appName: String) -> NowPlayingInfo? {
         let parts = output.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: "|||")
         guard parts.count >= 3, !parts[0].isEmpty else { return nil }
+        let artwork = parts.count >= 4 && !parts[3].isEmpty ? parts[3] : nil
         return NowPlayingInfo(
             title: parts[0],
             artist: parts[1],
             appName: appName,
-            isPlaying: parts[2] == "playing"
+            isPlaying: parts[2] == "playing",
+            artworkURL: artwork
         )
     }
 

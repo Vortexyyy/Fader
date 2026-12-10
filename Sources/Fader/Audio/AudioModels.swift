@@ -90,6 +90,7 @@ struct NowPlayingInfo: Equatable, Sendable {
     var artist: String
     var appName: String
     var isPlaying: Bool
+    var artworkURL: String? = nil
 }
 
 struct FaderExportConfig: Codable, Sendable {
