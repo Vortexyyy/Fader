@@ -59,7 +59,7 @@ struct SavedAppSettings: Codable, Equatable, Sendable {
     var nightMode: Bool = false
     var crossfeed: Bool = false
     var delayMs: Float = 0.0       // 0 ... 500 ms lip-sync offset
-    var maxCeiling: Float = 1.5    // 0.2 ... 1.5 volume cap
+    var maxCeiling: Float = 2.0    // 0.2 ... 2.0 (200% boost cap)
     var eq: AppEQSettings = AppEQSettings()
 
     var isDefault: Bool {
@@ -72,7 +72,7 @@ struct SavedAppSettings: Codable, Equatable, Sendable {
         !nightMode &&
         !crossfeed &&
         delayMs < 1.0 &&
-        abs(maxCeiling - 1.5) <= 0.01 &&
+        abs(maxCeiling - 2.0) <= 0.01 &&
         eq.isFlat
     }
 }

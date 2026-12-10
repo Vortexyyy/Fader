@@ -129,7 +129,7 @@ final class TapDSPState: @unchecked Sendable {
     func readForIO() -> (settings: SavedAppSettings, startGain: Float, targetGain: Float) {
         lock.withLock { state in
             let capped = min(state.settings.volume, state.settings.maxCeiling)
-            let target = state.settings.isMuted ? 0.0 : max(0.0, min(1.5, capped * state.duckMultiplier))
+            let target = state.settings.isMuted ? 0.0 : max(0.0, min(2.0, capped * state.duckMultiplier))
             let start = state.currentGain
             state.currentGain = target
             return (state.settings, start, target)

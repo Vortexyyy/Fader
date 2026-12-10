@@ -12,6 +12,8 @@ final class AudioEngine {
     var masterVolume: Float = 1.0
     var masterSpectrum: [Float] = [Float](repeating: 0, count: 12)
     var isMicMuted: Bool = false
+    var micGain: Float = 1.0
+    var micUsingApps: [String] = []
     var autoDuckingEnabled: Bool = false
     var nightScheduleEnabled: Bool = false
     var notchModeEnabled: Bool = false
@@ -147,6 +149,9 @@ final class AudioEngine {
         outputDevices = CoreAudioHelpers.getOutputDevices(batteryMap: batteryMap)
         inputDevices = CoreAudioHelpers.getInputDevices()
         isMicMuted = CoreAudioHelpers.isMicMuted()
+        if let gain = CoreAudioHelpers.getMicGain() {
+            micGain = gain
+        }
 
         if let sysVol = CoreAudioHelpers.getSystemVolume() {
             masterVolume = sysVol
@@ -208,21 +213,43 @@ final class AudioEngine {
         }
         lastCoreAudioProcCount = processIDs.count
 
+        var listeningApps: [String] = []
         for procID in processIDs {
             guard let pid = CoreAudioHelpers.getProcessPID(procID),
                   pid != ownPID,
                   pid > 0 else { continue }
 
             let isPlaying = CoreAudioHelpers.isProcessRunningOutput(procID)
+            let isRecording = CoreAudioHelpers.isProcessRunningInput(procID)
             let runningApp = NSRunningApplication(processIdentifier: pid)
             let rawBundleID = runningApp?.bundleIdentifier ?? "pid.\(pid)"
             guard !excludedApps.contains(rawBundleID) else { continue }
+
+            if isRecording {
+                let recName = runningApp?.localizedName ?? rawBundleID
+                if !listeningApps.contains(recName) {
+                    listeningApps.append(recName)
+                }
+            }
 
             let targetKey: String
             if appMap[rawBundleID] != nil {
                 targetKey = rawBundleID
             } else if let parentKey = appMap.keys.first(where: { rawBundleID.hasPrefix($0 + ".") }) {
                 targetKey = parentKey
+            } else if rawBundleID.contains("systemsoundserverd") || runningApp?.localizedName == "systemsoundserverd" {
+                let sysKey = "com.apple.systemsoundserverd"
+                if appMap[sysKey] == nil {
+                    appMap[sysKey] = (
+                        pid: pid,
+                        name: "System Sounds",
+                        bundleID: sysKey,
+                        icon: NSImage(systemSymbolName: "bell.badge.fill", accessibilityDescription: "System Sounds"),
+                        procIDs: [],
+                        isPlaying: false
+                    )
+                }
+                targetKey = sysKey
             } else if isPlaying {
                 let name = runningApp?.localizedName ?? rawBundleID
                 appMap[rawBundleID] = (
@@ -244,6 +271,7 @@ final class AudioEngine {
                 appMap[targetKey] = entry
             }
         }
+        micUsingApps = listeningApps
 
         let isCallActive = autoDuckingEnabled && appMap.contains { key, entry in
             entry.isPlaying && Self.callBundleIDs.contains(key)
@@ -335,6 +363,19 @@ final class AudioEngine {
     func selectInputDevice(_ deviceID: AudioDeviceID) {
         CoreAudioHelpers.setDefaultInputDevice(deviceID)
         refresh()
+    }
+
+    func selectDefaultOutputDevice(_ deviceID: AudioDeviceID) {
+        CoreAudioHelpers.setDefaultOutputDevice(deviceID)
+        refresh()
+        if let name = outputDevices.first(where: { $0.id == deviceID })?.name {
+            showToast("Output: \(name)")
+        }
+    }
+
+    func setMicGain(_ value: Float) {
+        micGain = max(0, min(1, value))
+        CoreAudioHelpers.setMicGain(micGain)
     }
 
     func startSleepTimer(minutes: Int) {

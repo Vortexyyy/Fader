@@ -139,6 +139,70 @@ enum CoreAudioHelpers {
         return running != 0
     }
 
+    static func isProcessRunningInput(_ processID: AudioObjectID) -> Bool {
+        let running: UInt32 = (try? getProperty(
+            objectID: processID,
+            selector: kAudioProcessPropertyIsRunningInput,
+            defaultValue: 0
+        )) ?? 0
+        return running != 0
+    }
+
+    static func setDefaultOutputDevice(_ deviceID: AudioDeviceID) {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var id = deviceID
+        AudioObjectSetPropertyData(
+            systemObjectID,
+            &address,
+            0,
+            nil,
+            UInt32(MemoryLayout<AudioDeviceID>.size),
+            &id
+        )
+    }
+
+    static func getMicGain() -> Float? {
+        guard let deviceID = getDefaultInputDeviceID() else { return nil }
+        for element: AudioObjectPropertyElement in [kAudioObjectPropertyElementMain, 1] {
+            var addr = AudioObjectPropertyAddress(
+                mSelector: kAudioDevicePropertyVolumeScalar,
+                mScope: kAudioDevicePropertyScopeInput,
+                mElement: element
+            )
+            if AudioObjectHasProperty(deviceID, &addr) {
+                var vol: Float32 = 0
+                var size = UInt32(MemoryLayout<Float32>.size)
+                if AudioObjectGetPropertyData(deviceID, &addr, 0, nil, &size, &vol) == noErr {
+                    return vol
+                }
+            }
+        }
+        return nil
+    }
+
+    static func setMicGain(_ gain: Float) {
+        guard let deviceID = getDefaultInputDeviceID() else { return }
+        var vol = Float32(max(0.0, min(1.0, gain)))
+        let size = UInt32(MemoryLayout<Float32>.size)
+        for element: AudioObjectPropertyElement in [kAudioObjectPropertyElementMain, 1, 2] {
+            var addr = AudioObjectPropertyAddress(
+                mSelector: kAudioDevicePropertyVolumeScalar,
+                mScope: kAudioDevicePropertyScopeInput,
+                mElement: element
+            )
+            var settable: DarwinBoolean = false
+            if AudioObjectHasProperty(deviceID, &addr),
+               AudioObjectIsPropertySettable(deviceID, &addr, &settable) == noErr,
+               settable.boolValue {
+                AudioObjectSetPropertyData(deviceID, &addr, 0, nil, size, &vol)
+            }
+        }
+    }
+
     static func getDefaultOutputDeviceID() -> AudioDeviceID? {
         try? getProperty(
             objectID: systemObjectID,

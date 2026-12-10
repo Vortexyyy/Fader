@@ -102,17 +102,36 @@ struct MixerView: View {
                             .background(.purple.opacity(0.15), in: Capsule())
                     }
                 }
-                HStack(spacing: 4) {
-                    Text(defaultDevice?.name ?? "System Output")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                    if let batt = defaultDevice?.batteryLevel {
-                        Text("· \(batt)%")
-                            .font(.system(size: 10, weight: .semibold, design: .rounded))
-                            .foregroundStyle(batt < 20 ? .red : .green)
+                Menu {
+                    ForEach(engine.outputDevices) { dev in
+                        Button {
+                            engine.selectDefaultOutputDevice(dev.id)
+                        } label: {
+                            HStack {
+                                Text(dev.batteryLevel != nil ? "\(dev.name) (\(dev.batteryLevel!)%)" : dev.name)
+                                if dev.isDefault { Image(systemName: "checkmark") }
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(defaultDevice?.name ?? "System Output")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        if let batt = defaultDevice?.batteryLevel {
+                            Text("· \(batt)%")
+                                .font(.system(size: 10, weight: .semibold, design: .rounded))
+                                .foregroundStyle(batt < 20 ? .red : .green)
+                        }
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8, weight: .bold))
+                            .foregroundStyle(.tertiary)
                     }
                 }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .help("One-click switch system audio output")
             }
 
             Spacer()
@@ -461,6 +480,30 @@ struct MixerView: View {
             }
             .buttonStyle(.plain)
             .help("Toggle Mic Mute (⌘⇧K)")
+
+            // Live Mic Gain + Active Mic Listeners indicator
+            if !engine.micUsingApps.isEmpty {
+                HStack(spacing: 4) {
+                    Circle().fill(.orange).frame(width: 6, height: 6)
+                    Text(engine.micUsingApps.joined(separator: ", "))
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(.orange)
+                        .lineLimit(1)
+                        .frame(maxWidth: 70)
+                }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3)
+                .background(.orange.opacity(0.14), in: Capsule())
+                .help("Apps currently using your microphone")
+            } else {
+                Slider(
+                    value: Binding(get: { Double(engine.micGain) }, set: { engine.setMicGain(Float($0)) }),
+                    in: 0...1
+                )
+                .controlSize(.mini)
+                .frame(width: 58)
+                .help("Microphone input gain (\(Int(round(engine.micGain * 100)))%)")
+            }
 
             // Sleep Timer menu
             Menu {
@@ -821,7 +864,7 @@ private struct AppVolumeCard: View {
                         Spacer()
                         Text("\(Int(round(app.settings.maxCeiling * 100)))%").font(.system(size: 9, design: .monospaced)).foregroundStyle(.tertiary)
                     }
-                    Slider(value: Binding(get: { Double(app.settings.maxCeiling) }, set: { v in onUpdateSettings { $0.maxCeiling = Float(v) } }), in: 0.2...1.5)
+                    Slider(value: Binding(get: { Double(app.settings.maxCeiling) }, set: { v in onUpdateSettings { $0.maxCeiling = Float(v) } }), in: 0.2...2.0)
                         .controlSize(.mini)
                 }
             }
