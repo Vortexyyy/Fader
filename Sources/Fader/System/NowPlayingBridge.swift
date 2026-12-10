@@ -1,11 +1,11 @@
 import Foundation
 
-/// Lightweight bridge for reading and controlling Spotify / Apple Music playback.
+/// Out-of-process osascript bridge for reading and controlling Spotify / Apple Music playback.
+/// Uses /usr/bin/osascript instead of in-process NSAppleScript so it never touches HIToolbox/AppKit event queues.
 enum NowPlayingBridge {
     static func fetch() -> NowPlayingInfo? {
-        if let spotify = queryApp(
-            bundleCheck: "Spotify",
-            script: """
+        if let spotify = runOsascript(
+            """
             if application "Spotify" is running then
                 tell application "Spotify"
                     if player state is playing then
@@ -16,13 +16,12 @@ enum NowPlayingBridge {
                 end tell
             end if
             """
-        ) {
-            return spotify
+        ), let info = parse(spotify, appName: "Spotify") {
+            return info
         }
 
-        if let music = queryApp(
-            bundleCheck: "Music",
-            script: """
+        if let music = runOsascript(
+            """
             if application "Music" is running then
                 tell application "Music"
                     if player state is playing then
@@ -31,52 +30,63 @@ enum NowPlayingBridge {
                 end tell
             end if
             """
-        ) {
-            return music
+        ), let info = parse(music, appName: "Music") {
+            return info
         }
+
         return nil
     }
 
     static func togglePlayPause(appName: String) {
-        runScript("tell application \"\(appName)\" to playpause")
+        runOsascriptAsync("tell application \"\(appName)\" to playpause")
     }
 
     static func nextTrack(appName: String) {
-        runScript("tell application \"\(appName)\" to next track")
+        runOsascriptAsync("tell application \"\(appName)\" to next track")
     }
 
     static func previousTrack(appName: String) {
-        runScript("tell application \"\(appName)\" to previous track")
+        runOsascriptAsync("tell application \"\(appName)\" to previous track")
     }
 
     static func pause() {
-        runScript("""
+        runOsascriptAsync("""
         if application "Spotify" is running then tell application "Spotify" to pause
         if application "Music" is running then tell application "Music" to pause
         """)
     }
 
-    private static func queryApp(bundleCheck: String, script: String) -> NowPlayingInfo? {
-        var err: NSDictionary?
-        guard let appleScript = NSAppleScript(source: script),
-              let output = appleScript.executeAndReturnError(&err).stringValue,
-              !output.isEmpty else {
-            return nil
-        }
-        let parts = output.components(separatedBy: "|||")
-        guard parts.count >= 3 else { return nil }
+    private static func parse(_ output: String, appName: String) -> NowPlayingInfo? {
+        let parts = output.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: "|||")
+        guard parts.count >= 3, !parts[0].isEmpty else { return nil }
         return NowPlayingInfo(
             title: parts[0],
             artist: parts[1],
-            appName: bundleCheck,
+            appName: appName,
             isPlaying: parts[2] == "playing"
         )
     }
 
-    private static func runScript(_ source: String) {
+    private static func runOsascript(_ script: String) -> String? {
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        task.arguments = ["-e", script]
+        let pipe = Pipe()
+        task.standardOutput = pipe
+        task.standardError = FileHandle.nullDevice
+        do {
+            try task.run()
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            task.waitUntilExit()
+            return String(data: data, encoding: .utf8)
+        } catch {
+            return nil
+        }
+    }
+
+    private static func runOsascriptAsync(_ script: String) {
         DispatchQueue.global(qos: .userInitiated).async {
-            var err: NSDictionary?
-            NSAppleScript(source: source)?.executeAndReturnError(&err)
+            _ = runOsascript(script)
         }
     }
 }
