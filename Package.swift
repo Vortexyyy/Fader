@@ -14,6 +14,7 @@ let package = Package(
             name: "Fader",
             path: "Sources/Fader",
             linkerSettings: [
+                .linkedFramework("Accelerate"),
                 .linkedFramework("CoreAudio"),
                 .linkedFramework("AudioToolbox"),
                 .linkedFramework("AppKit"),

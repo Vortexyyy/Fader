@@ -89,6 +89,16 @@ final class RemoteServer {
             return Self.httpResponse(body: "{\"ok\":true}", contentType: "application/json")
         }
 
+        if path == "/api/playpause", let np = engine.nowPlaying {
+            NowPlayingBridge.togglePlayPause(appName: np.appName)
+            return Self.httpResponse(body: "{\"ok\":true}", contentType: "application/json")
+        }
+
+        if path == "/api/next", let np = engine.nowPlaying {
+            NowPlayingBridge.nextTrack(appName: np.appName)
+            return Self.httpResponse(body: "{\"ok\":true}", contentType: "application/json")
+        }
+
         return Self.httpResponse(body: Self.mobileHTML, contentType: "text/html; charset=utf-8")
     }
 

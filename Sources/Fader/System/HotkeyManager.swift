@@ -76,7 +76,8 @@ final class HotkeyManager {
             (1, UInt32(kVK_ANSI_M)),     // Cmd+Shift+M: Mute focused app
             (2, UInt32(kVK_UpArrow)),    // Cmd+Shift+Up: Focused app +10%
             (3, UInt32(kVK_DownArrow)),  // Cmd+Shift+Down: Focused app -10%
-            (4, UInt32(kVK_ANSI_K))      // Cmd+Shift+K: Toggle Mic Mute
+            (4, UInt32(kVK_ANSI_K)),     // Cmd+Shift+K: Toggle Mic Mute
+            (5, UInt32(kVK_ANSI_R))      // Cmd+Shift+R: Save 30s audio clip of focused app
         ]
 
         for (id, keyCode) in bindings {
@@ -131,6 +132,15 @@ final class HotkeyManager {
                 subtitle: engine.isMicMuted ? "Muted" : "Live",
                 progress: engine.isMicMuted ? 0 : 1,
                 isMuted: engine.isMicMuted
+            )
+        case 5:
+            engine.saveFocusedAppClip()
+            hud.show(
+                icon: NSWorkspace.shared.frontmostApplication?.icon,
+                title: "30s Clip Saved",
+                subtitle: "Desktop/Fader Clips",
+                progress: 1.0,
+                isMuted: false
             )
         default:
             break

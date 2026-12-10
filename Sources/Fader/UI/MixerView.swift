@@ -264,82 +264,108 @@ struct MixerView: View {
     }
 
     private func nowPlayingCard(_ np: NowPlayingInfo) -> some View {
-        HStack(spacing: 10) {
-            Group {
-                if let urlStr = np.artworkURL, let url = URL(string: urlStr) {
-                    AsyncImage(url: url) { phase in
-                        if let image = phase.image {
-                            image
-                                .resizable()
-                                .aspectRatio(contentMode: .fill)
-                                .transition(.opacity)
-                        } else {
-                            artworkPlaceholder
+        VStack(spacing: 6) {
+            HStack(spacing: 10) {
+                Group {
+                    if let urlStr = np.artworkURL, let url = URL(string: urlStr) {
+                        AsyncImage(url: url) { phase in
+                            if let image = phase.image {
+                                image
+                                    .resizable()
+                                    .aspectRatio(contentMode: .fill)
+                                    .transition(.opacity)
+                            } else {
+                                artworkPlaceholder
+                            }
                         }
+                        .id(urlStr)
+                    } else {
+                        artworkPlaceholder
                     }
-                    .id(urlStr)
-                } else {
-                    artworkPlaceholder
                 }
+                .frame(width: 34, height: 34)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(.primary.opacity(0.14), lineWidth: 0.75)
+                )
+                .shadow(color: .black.opacity(np.isPlaying ? 0.28 : 0.1), radius: np.isPlaying ? 4 : 1, y: 1)
+                .scaleEffect(np.isPlaying ? 1.0 : 0.88)
+                .opacity(np.isPlaying ? 1.0 : 0.75)
+                .animation(.spring(response: 0.3, dampingFraction: 0.72), value: np.isPlaying)
+
+                VStack(alignment: .leading, spacing: 1.5) {
+                    Text(np.title)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .lineLimit(1)
+                        .id("title-\(np.title)")
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    Text("\(np.artist) · \(np.appName)")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .id("artist-\(np.artist)")
+                        .transition(.opacity)
+                }
+                .animation(.spring(response: 0.28, dampingFraction: 0.82), value: np.title)
+
+                Spacer()
+
+                HStack(spacing: 6) {
+                    Button {
+                        NowPlayingBridge.previousTrack(appName: np.appName)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { engine.refreshNowPlaying() }
+                    } label: {
+                        Image(systemName: "backward.fill").font(.system(size: 10))
+                    }.buttonStyle(TactileButtonStyle(scale: 0.82))
+
+                    Button {
+                        withAnimation(.spring(response: 0.25, dampingFraction: 0.75)) {
+                            engine.nowPlaying?.isPlaying.toggle()
+                        }
+                        NowPlayingBridge.togglePlayPause(appName: np.appName)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { engine.refreshNowPlaying() }
+                    } label: {
+                        Image(systemName: np.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: 11))
+                            .contentTransition(.symbolEffect(.replace))
+                            .frame(width: 24, height: 24)
+                            .background(.primary.opacity(0.09), in: Circle())
+                    }.buttonStyle(TactileButtonStyle(scale: 0.82))
+
+                    Button {
+                        NowPlayingBridge.nextTrack(appName: np.appName)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { engine.refreshNowPlaying() }
+                    } label: {
+                        Image(systemName: "forward.fill").font(.system(size: 10))
+                    }.buttonStyle(TactileButtonStyle(scale: 0.82))
+                }
+                .foregroundStyle(.primary)
             }
-            .frame(width: 34, height: 34)
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(.primary.opacity(0.14), lineWidth: 0.75)
-            )
-            .shadow(color: .black.opacity(np.isPlaying ? 0.28 : 0.1), radius: np.isPlaying ? 4 : 1, y: 1)
-            .scaleEffect(np.isPlaying ? 1.0 : 0.88)
-            .opacity(np.isPlaying ? 1.0 : 0.75)
-            .animation(.spring(response: 0.3, dampingFraction: 0.72), value: np.isPlaying)
 
-            VStack(alignment: .leading, spacing: 1.5) {
-                Text(np.title)
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .lineLimit(1)
-                    .id("title-\(np.title)")
-                    .transition(.opacity.combined(with: .move(edge: .bottom)))
-                Text("\(np.artist) · \(np.appName)")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .id("artist-\(np.artist)")
-                    .transition(.opacity)
-            }
-            .animation(.spring(response: 0.28, dampingFraction: 0.82), value: np.title)
-
-            Spacer()
-
-            HStack(spacing: 6) {
-                Button {
-                    NowPlayingBridge.previousTrack(appName: np.appName)
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { engine.refreshNowPlaying() }
-                } label: {
-                    Image(systemName: "backward.fill").font(.system(size: 10))
-                }.buttonStyle(TactileButtonStyle(scale: 0.82))
-
-                Button {
-                    withAnimation(.spring(response: 0.25, dampingFraction: 0.75)) {
-                        engine.nowPlaying?.isPlaying.toggle()
+            // Interactive scrubbing bar when duration is known
+            if np.duration > 1 {
+                GeometryReader { geo in
+                    let pct = CGFloat(max(0, min(1, np.position / np.duration)))
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(.primary.opacity(0.1))
+                        Capsule().fill(Color.green.opacity(0.85))
+                            .frame(width: max(4, geo.size.width * pct))
+                            .animation(.linear(duration: 0.25), value: pct)
                     }
-                    NowPlayingBridge.togglePlayPause(appName: np.appName)
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { engine.refreshNowPlaying() }
-                } label: {
-                    Image(systemName: np.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: 11))
-                        .contentTransition(.symbolEffect(.replace))
-                        .frame(width: 24, height: 24)
-                        .background(.primary.opacity(0.09), in: Circle())
-                }.buttonStyle(TactileButtonStyle(scale: 0.82))
-
-                Button {
-                    NowPlayingBridge.nextTrack(appName: np.appName)
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { engine.refreshNowPlaying() }
-                } label: {
-                    Image(systemName: "forward.fill").font(.system(size: 10))
-                }.buttonStyle(TactileButtonStyle(scale: 0.82))
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture(minimumDistance: 0)
+                            .onEnded { g in
+                                let frac = max(0, min(1, Double(g.location.x / max(1, geo.size.width))))
+                                let target = frac * np.duration
+                                engine.nowPlaying?.position = target
+                                NowPlayingBridge.seek(appName: np.appName, seconds: target)
+                            }
+                    )
+                }
+                .frame(height: 3.5)
             }
-            .foregroundStyle(.primary)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
@@ -655,6 +681,17 @@ struct MixerView: View {
                     .controlSize(.small)
             }
 
+            HStack(spacing: 8) {
+                Button("Reset All Mix") { engine.resetAllApps() }
+                    .font(.system(size: 11))
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                Button("Copy Debug Info") { engine.copyDebugInfo() }
+                    .font(.system(size: 11))
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            }
+
             if !engine.excludedApps.isEmpty {
                 Button("Restore \(engine.excludedApps.count) Hidden Apps") {
                     engine.clearExcludedApps()
@@ -671,6 +708,7 @@ struct MixerView: View {
                     .foregroundStyle(.tertiary)
                 shortcutRow("⌘ ⇧ M / ↑ / ↓", "Focused app mute / ±10%")
                 shortcutRow("⌘ ⇧ K", "Toggle Mic Mute")
+                shortcutRow("⌘ ⇧ R", "Save 30s audio clip")
                 shortcutRow("⌥ + Click Mute", "Solo app (DAW mode)")
                 shortcutRow("MIDI CC 0–6", "Master & active apps")
             }
@@ -745,6 +783,14 @@ private struct AppVolumeCard: View {
                     }
                     if app.isPlaying {
                         AudioWaveIndicator()
+                        if proMode && app.peakDB > -55 {
+                            Text(app.isClipping ? "CLIP" : String(format: "%.0f dB", app.peakDB))
+                                .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                                .foregroundStyle(app.isClipping ? .red : .secondary)
+                                .padding(.horizontal, 4)
+                                .padding(.vertical, 1)
+                                .background((app.isClipping ? Color.red : Color.primary).opacity(0.1), in: Capsule())
+                        }
                     }
                 }
 

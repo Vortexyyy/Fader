@@ -71,6 +71,21 @@ final class AudioEngine {
 
         refresh()
         startTimers()
+        installWakeObserver()
+    }
+
+    private func installWakeObserver() {
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.stopAll()
+                try? await Task.sleep(for: .seconds(1))
+                self?.refresh()
+            }
+        }
     }
 
     private func startTimers() {
@@ -99,13 +114,18 @@ final class AudioEngine {
         var combined = [Float](repeating: 0, count: 12)
         for i in apps.indices {
             if let controller = controllers[apps[i].id] {
-                apps[i].level = controller.currentLevel()
+                let m = controller.currentMetrics()
+                apps[i].level = m.vu
+                apps[i].peakDB = m.db
+                apps[i].isClipping = m.clipping
                 let spec = controller.currentSpectrum()
                 for b in 0..<min(12, spec.count) {
                     combined[b] = max(combined[b], spec[b])
                 }
             } else {
                 apps[i].level = 0.0
+                apps[i].peakDB = -60.0
+                apps[i].isClipping = false
             }
         }
         masterSpectrum = combined
@@ -493,6 +513,42 @@ final class AudioEngine {
     func resetApp(_ appID: String) {
         if let existing = controllers.removeValue(forKey: appID) { existing.stop() }
         updateAppSettings(appID) { $0 = SavedAppSettings() }
+    }
+
+    func resetAllApps() {
+        stopAll()
+        currentMix = [:]
+        soloedAppID = nil
+        activeProfileID = nil
+        refresh()
+        showToast("Reset all apps to 100%")
+    }
+
+    func deleteProfile(_ profileID: String) {
+        profiles.removeAll { $0.id == profileID }
+        store.saveProfiles(profiles)
+        if activeProfileID == profileID { activeProfileID = nil }
+        showToast("Profile deleted")
+    }
+
+    func copyDebugInfo() {
+        let info = """
+        Fader Debug Info (No personal data)
+        macOS: \(ProcessInfo.processInfo.operatingSystemVersionString)
+        Output Devices: \(outputDevices.count) (Default: \(outputDevices.first(where: \.isDefault)?.name ?? "None"))
+        Input Devices: \(inputDevices.count)
+        Active Apps: \(apps.count) | Active Taps: \(controllers.count)
+        Last Error: \(lastError ?? "None")
+        """
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(info, forType: .string)
+        showToast("Copied debug info")
+    }
+
+    func saveFocusedAppClip() {
+        guard let front = NSWorkspace.shared.frontmostApplication,
+              let bundleID = front.bundleIdentifier else { return }
+        saveClip(for: bundleID)
     }
 
     func saveClip(for appID: String) {

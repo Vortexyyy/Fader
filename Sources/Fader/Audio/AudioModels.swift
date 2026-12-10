@@ -91,6 +91,8 @@ struct NowPlayingInfo: Equatable, Sendable {
     var appName: String
     var isPlaying: Bool
     var artworkURL: String? = nil
+    var position: Double = 0
+    var duration: Double = 0
 }
 
 struct FaderExportConfig: Codable, Sendable {
@@ -113,6 +115,8 @@ struct AudioApp: Identifiable, Equatable {
     var isPinned: Bool
     var isSoloed: Bool
     var level: Float
+    var peakDB: Float = -60.0
+    var isClipping: Bool = false
     var settings: SavedAppSettings
 
     var volume: Float {

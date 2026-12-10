@@ -1,3 +1,4 @@
+import Accelerate
 import AudioToolbox
 import CoreAudio
 import Foundation
@@ -108,6 +109,8 @@ final class TapDSPState: @unchecked Sendable {
         var currentGain: Float = 1.0
         var duckMultiplier: Float = 1.0
         var vuLevel: Float = 0.0
+        var peakDB: Float = -60.0
+        var isClipping: Bool = false
         var spectrum: [Float] = [Float](repeating: 0, count: 12)
     }
 
@@ -136,14 +139,21 @@ final class TapDSPState: @unchecked Sendable {
         }
     }
 
-    func writeMetrics(rms: Float, bands: [Float]) {
+    func writeMetrics(rms: Float, peak: Float, bands: [Float]) {
+        let db = peak > 0.0001 ? (20.0 * log10f(peak)) : -60.0
         lock.withLock { state in
             state.vuLevel = rms > state.vuLevel ? rms : (state.vuLevel * 0.72 + rms * 0.28)
+            state.peakDB = max(-60.0, min(6.0, db))
+            state.isClipping = peak >= 0.98
             for i in 0..<min(state.spectrum.count, bands.count) {
                 let v = bands[i]
                 state.spectrum[i] = v > state.spectrum[i] ? v : (state.spectrum[i] * 0.68 + v * 0.32)
             }
         }
+    }
+
+    func readMetrics() -> (vu: Float, db: Float, clipping: Bool) {
+        lock.withLock { ($0.vuLevel, $0.peakDB, $0.isClipping) }
     }
 
     func readVU() -> Float {
@@ -190,6 +200,10 @@ final class ProcessTapController {
 
     func update(settings: SavedAppSettings, duckMultiplier: Float) {
         dspState.update(settings: settings, duckMultiplier: duckMultiplier)
+    }
+
+    func currentMetrics() -> (vu: Float, db: Float, clipping: Bool) {
+        dspState.readMetrics()
     }
 
     func currentLevel() -> Float {
@@ -257,6 +271,16 @@ final class ProcessTapController {
         let state = self.dspState
         let clipBuf = self.clipBuffer
         var dsp = RealTimeDSP()
+        // Pre-allocated real-time FFT scratch buffers (zero heap allocation inside IOProc)
+        let fftSize = 256
+        let log2n = vDSP_Length(8)
+        let fftSetup = vDSP_create_fftsetup(log2n, FFTRadix(kFFTRadix2))
+        var fftInput = [Float](repeating: 0, count: fftSize)
+        var fftReal = [Float](repeating: 0, count: fftSize / 2)
+        var fftImag = [Float](repeating: 0, count: fftSize / 2)
+        var fftMag = [Float](repeating: 0, count: fftSize / 2)
+        var bands = [Float](repeating: 0, count: 12)
+        let zeroBands = [Float](repeating: 0, count: 12)
         var newIOProcID: AudioDeviceIOProcID?
 
         let procStatus = AudioDeviceCreateIOProcIDWithBlock(&newIOProcID, newAggID, nil) { _, inInputData, _, outOutputData, _ in
@@ -271,7 +295,7 @@ final class ProcessTapController {
                         memset(outData, 0, Int(outBuffers[i].mDataByteSize))
                     }
                 }
-                state.writeMetrics(rms: 0.0, bands: [Float](repeating: 0, count: 12))
+                state.writeMetrics(rms: 0.0, peak: 0.0, bands: zeroBands)
                 return
             }
 
@@ -288,8 +312,9 @@ final class ProcessTapController {
             let inPtr = inData.assumingMemoryBound(to: Float32.self)
 
             var sumSquares: Float = 0.0
+            var peakSample: Float = 0.0
             var totalSamples = 0
-            var bands = [Float](repeating: 0, count: 12)
+            var fftIdx = 0
 
             for outIdx in 0..<outBuffers.count {
                 guard let outData = outBuffers[outIdx].mData else { continue }
@@ -321,9 +346,12 @@ final class ProcessTapController {
                         outPtr[idx + 1] = r
                         if outIdx == 0 {
                             sumSquares += l * l + r * r
+                            peakSample = max(peakSample, max(abs(l), abs(r)))
                             totalSamples += 2
-                            let bandIdx = (f * 12) / max(1, frameCount)
-                            bands[min(11, bandIdx)] += abs(l) + abs(r)
+                            if fftIdx < fftSize {
+                                fftInput[fftIdx] = 0.5 * (l + r)
+                                fftIdx += 1
+                            }
                         }
                         g += step
                     }
@@ -339,6 +367,7 @@ final class ProcessTapController {
                         outPtr[s] = v
                         if outIdx == 0 {
                             sumSquares += v * v
+                            peakSample = max(peakSample, abs(v))
                             totalSamples += 1
                         }
                         g += step
@@ -348,11 +377,31 @@ final class ProcessTapController {
 
             if totalSamples > 0 {
                 let rms = sqrtf(sumSquares / Float(totalSamples))
-                let norm = Float(max(1, totalSamples / 12))
-                for i in 0..<12 {
-                    bands[i] = min(1.0, (bands[i] / norm) * 2.6)
+                if let setup = fftSetup, fftIdx >= fftSize {
+                    fftReal.withUnsafeMutableBufferPointer { rBuf in
+                        fftImag.withUnsafeMutableBufferPointer { iBuf in
+                            var split = DSPSplitComplex(realp: rBuf.baseAddress!, imagp: iBuf.baseAddress!)
+                            fftInput.withUnsafeBufferPointer { inBuf in
+                                inBuf.baseAddress!.withMemoryRebound(to: DSPComplex.self, capacity: fftSize / 2) { cPtr in
+                                    vDSP_ctoz(cPtr, 2, &split, 1, vDSP_Length(fftSize / 2))
+                                }
+                            }
+                            vDSP_fft_zrip(setup, &split, 1, log2n, FFTDirection(FFT_FORWARD))
+                            vDSP_zvmags(&split, 1, &fftMag, 1, vDSP_Length(fftSize / 2))
+                        }
+                    }
+                    // Map 128 FFT bins logarithmically into 12 visual bands
+                    let binEdges = [1, 2, 3, 5, 7, 10, 15, 22, 32, 48, 72, 100, 127]
+                    for b in 0..<12 {
+                        let lo = binEdges[b]
+                        let hi = binEdges[b + 1]
+                        var sum: Float = 0
+                        for k in lo..<hi { sum += sqrtf(fftMag[k]) }
+                        let avg = sum / Float(max(1, hi - lo))
+                        bands[b] = min(1.0, log1pf(avg * 0.45) * 0.55)
+                    }
                 }
-                state.writeMetrics(rms: min(1.0, rms * 2.4), bands: bands)
+                state.writeMetrics(rms: min(1.0, rms * 2.4), peak: peakSample, bands: bands)
             }
         }
 

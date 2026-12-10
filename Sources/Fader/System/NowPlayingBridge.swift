@@ -9,9 +9,9 @@ enum NowPlayingBridge {
             if application "Spotify" is running then
                 tell application "Spotify"
                     if player state is playing then
-                        return (name of current track) & "|||" & (artist of current track) & "|||playing|||" & (artwork url of current track)
+                        return (name of current track) & "|||" & (artist of current track) & "|||playing|||" & (artwork url of current track) & "|||" & (player position) & "|||" & ((duration of current track) / 1000)
                     else if player state is paused then
-                        return (name of current track) & "|||" & (artist of current track) & "|||paused|||" & (artwork url of current track)
+                        return (name of current track) & "|||" & (artist of current track) & "|||paused|||" & (artwork url of current track) & "|||" & (player position) & "|||" & ((duration of current track) / 1000)
                     end if
                 end tell
             end if
@@ -49,6 +49,10 @@ enum NowPlayingBridge {
         runOsascriptAsync("tell application \"\(appName)\" to previous track")
     }
 
+    static func seek(appName: String, seconds: Double) {
+        runOsascriptAsync("tell application \"\(appName)\" to set player position to \(max(0, seconds))")
+    }
+
     static func pause() {
         runOsascriptAsync("""
         if application "Spotify" is running then tell application "Spotify" to pause
@@ -60,12 +64,16 @@ enum NowPlayingBridge {
         let parts = output.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: "|||")
         guard parts.count >= 3, !parts[0].isEmpty else { return nil }
         let artwork = parts.count >= 4 && !parts[3].isEmpty ? parts[3] : nil
+        let pos = parts.count >= 5 ? (Double(parts[4]) ?? 0) : 0
+        let dur = parts.count >= 6 ? (Double(parts[5]) ?? 0) : 0
         return NowPlayingInfo(
             title: parts[0],
             artist: parts[1],
             appName: appName,
             isPlaying: parts[2] == "playing",
-            artworkURL: artwork
+            artworkURL: artwork,
+            position: pos,
+            duration: dur
         )
     }
 
