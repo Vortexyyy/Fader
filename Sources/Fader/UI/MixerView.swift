@@ -284,20 +284,31 @@ struct MixerView: View {
             Spacer()
 
             HStack(spacing: 6) {
-                Button { NowPlayingBridge.previousTrack(appName: np.appName) } label: {
+                Button {
+                    NowPlayingBridge.previousTrack(appName: np.appName)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { engine.refresh() }
+                } label: {
                     Image(systemName: "backward.fill").font(.system(size: 10))
-                }.buttonStyle(.plain)
+                }.buttonStyle(TactileButtonStyle(scale: 0.85))
 
-                Button { NowPlayingBridge.togglePlayPause(appName: np.appName) } label: {
+                Button {
+                    engine.nowPlaying?.isPlaying.toggle()
+                    NowPlayingBridge.togglePlayPause(appName: np.appName)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { engine.refresh() }
+                } label: {
                     Image(systemName: np.isPlaying ? "pause.fill" : "play.fill")
                         .font(.system(size: 11))
+                        .contentTransition(.symbolEffect(.replace))
                         .frame(width: 22, height: 22)
                         .background(.primary.opacity(0.08), in: Circle())
-                }.buttonStyle(.plain)
+                }.buttonStyle(TactileButtonStyle(scale: 0.85))
 
-                Button { NowPlayingBridge.nextTrack(appName: np.appName) } label: {
+                Button {
+                    NowPlayingBridge.nextTrack(appName: np.appName)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { engine.refresh() }
+                } label: {
                     Image(systemName: "forward.fill").font(.system(size: 10))
-                }.buttonStyle(.plain)
+                }.buttonStyle(TactileButtonStyle(scale: 0.85))
             }
             .foregroundStyle(.primary)
         }

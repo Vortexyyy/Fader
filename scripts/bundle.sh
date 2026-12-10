@@ -39,6 +39,8 @@ cat > "${BUNDLE_DIR}/Contents/Info.plist" << 'EOF'
     <true/>
     <key>NSAudioCaptureUsageDescription</key>
     <string>Fader needs System Audio Recording permission to control per-app volume, EQ, and output routing.</string>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>Fader uses Automation to control playback (play, pause, skip) in Spotify and Apple Music.</string>
     <key>CFBundleURLTypes</key>
     <array>
         <dict>
