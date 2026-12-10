@@ -281,6 +281,7 @@ final class ProcessTapController {
         var fftMag = [Float](repeating: 0, count: fftSize / 2)
         var bands = [Float](repeating: 0, count: 12)
         let zeroBands = [Float](repeating: 0, count: 12)
+        var callbackCounter: UInt32 = 0
         var newIOProcID: AudioDeviceIOProcID?
 
         let procStatus = AudioDeviceCreateIOProcIDWithBlock(&newIOProcID, newAggID, nil) { _, inInputData, _, outOutputData, _ in
@@ -376,32 +377,35 @@ final class ProcessTapController {
             }
 
             if totalSamples > 0 {
-                let rms = sqrtf(sumSquares / Float(totalSamples))
-                if let setup = fftSetup, fftIdx >= fftSize {
-                    fftReal.withUnsafeMutableBufferPointer { rBuf in
-                        fftImag.withUnsafeMutableBufferPointer { iBuf in
-                            var split = DSPSplitComplex(realp: rBuf.baseAddress!, imagp: iBuf.baseAddress!)
-                            fftInput.withUnsafeBufferPointer { inBuf in
-                                inBuf.baseAddress!.withMemoryRebound(to: DSPComplex.self, capacity: fftSize / 2) { cPtr in
-                                    vDSP_ctoz(cPtr, 2, &split, 1, vDSP_Length(fftSize / 2))
+                callbackCounter &+= 1
+                // Run FFT & metrics update every 4th callback (~20Hz) to keep Bluetooth HAL IO ultra-light
+                if callbackCounter % 4 == 0 {
+                    let rms = sqrtf(sumSquares / Float(totalSamples))
+                    if let setup = fftSetup, fftIdx >= fftSize {
+                        fftReal.withUnsafeMutableBufferPointer { rBuf in
+                            fftImag.withUnsafeMutableBufferPointer { iBuf in
+                                var split = DSPSplitComplex(realp: rBuf.baseAddress!, imagp: iBuf.baseAddress!)
+                                fftInput.withUnsafeBufferPointer { inBuf in
+                                    inBuf.baseAddress!.withMemoryRebound(to: DSPComplex.self, capacity: fftSize / 2) { cPtr in
+                                        vDSP_ctoz(cPtr, 2, &split, 1, vDSP_Length(fftSize / 2))
+                                    }
                                 }
+                                vDSP_fft_zrip(setup, &split, 1, log2n, FFTDirection(FFT_FORWARD))
+                                vDSP_zvmags(&split, 1, &fftMag, 1, vDSP_Length(fftSize / 2))
                             }
-                            vDSP_fft_zrip(setup, &split, 1, log2n, FFTDirection(FFT_FORWARD))
-                            vDSP_zvmags(&split, 1, &fftMag, 1, vDSP_Length(fftSize / 2))
+                        }
+                        let binEdges = [1, 2, 3, 5, 7, 10, 15, 22, 32, 48, 72, 100, 127]
+                        for b in 0..<12 {
+                            let lo = binEdges[b]
+                            let hi = binEdges[b + 1]
+                            var sum: Float = 0
+                            for k in lo..<hi { sum += sqrtf(fftMag[k]) }
+                            let avg = sum / Float(max(1, hi - lo))
+                            bands[b] = min(1.0, log1pf(avg * 0.45) * 0.55)
                         }
                     }
-                    // Map 128 FFT bins logarithmically into 12 visual bands
-                    let binEdges = [1, 2, 3, 5, 7, 10, 15, 22, 32, 48, 72, 100, 127]
-                    for b in 0..<12 {
-                        let lo = binEdges[b]
-                        let hi = binEdges[b + 1]
-                        var sum: Float = 0
-                        for k in lo..<hi { sum += sqrtf(fftMag[k]) }
-                        let avg = sum / Float(max(1, hi - lo))
-                        bands[b] = min(1.0, log1pf(avg * 0.45) * 0.55)
-                    }
+                    state.writeMetrics(rms: min(1.0, rms * 2.4), peak: peakSample, bands: bands)
                 }
-                state.writeMetrics(rms: min(1.0, rms * 2.4), peak: peakSample, bands: bands)
             }
         }
 
