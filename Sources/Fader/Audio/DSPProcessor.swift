@@ -178,9 +178,20 @@ struct RealTimeDSP: Sendable {
         r *= gain * rightPan
 
         if gain > 1.0 || nightMode || eqActive {
-            l = tanhf(l)
-            r = tanhf(r)
+            l = Self.softLimit(l)
+            r = Self.softLimit(r)
         }
         return (l, r)
+    }
+
+    /// Transparent soft-knee limiter: 100% linear up to 0.85, then smoothly saturates toward 1.0.
+    /// Unlike raw tanhf(x), this never attenuates boosted audio below unity.
+    @inline(__always)
+    private static func softLimit(_ x: Float) -> Float {
+        let a = abs(x)
+        if a <= 0.85 { return x }
+        let excess = a - 0.85
+        let limited = 0.85 + 0.15 * tanhf(excess / 0.15)
+        return x >= 0 ? limited : -limited
     }
 }
