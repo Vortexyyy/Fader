@@ -139,12 +139,8 @@ final class AudioEngine {
                 await MainActor.run { [weak self] in self?.batteryMap = map }
             }
         }
-        if tickCount == 1 || tickCount % 4 == 0 {
-            Task.detached(priority: .utility) {
-                let info = NowPlayingBridge.fetch()
-                await MainActor.run { [weak self] in self?.nowPlaying = info }
-            }
-        }
+        // Refresh Now Playing every tick (~1.5s) off the main thread so it stays snappy
+        refreshNowPlaying()
 
         outputDevices = CoreAudioHelpers.getOutputDevices(batteryMap: batteryMap)
         inputDevices = CoreAudioHelpers.getInputDevices()
@@ -344,6 +340,17 @@ final class AudioEngine {
             if lhs.isPinned != rhs.isPinned { return lhs.isPinned && !rhs.isPinned }
             if lhs.isPlaying != rhs.isPlaying { return lhs.isPlaying && !rhs.isPlaying }
             return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+        }
+    }
+
+    func refreshNowPlaying() {
+        Task.detached(priority: .utility) {
+            let info = NowPlayingBridge.fetch()
+            await MainActor.run { [weak self] in
+                if self?.nowPlaying != info {
+                    self?.nowPlaying = info
+                }
+            }
         }
     }
 

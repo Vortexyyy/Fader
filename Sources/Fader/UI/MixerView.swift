@@ -272,67 +272,80 @@ struct MixerView: View {
                             image
                                 .resizable()
                                 .aspectRatio(contentMode: .fill)
+                                .transition(.opacity)
                         } else {
                             artworkPlaceholder
                         }
                     }
+                    .id(urlStr)
                 } else {
                     artworkPlaceholder
                 }
             }
-            .frame(width: 32, height: 32)
-            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .frame(width: 34, height: 34)
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .strokeBorder(.primary.opacity(0.12), lineWidth: 0.75)
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(.primary.opacity(0.14), lineWidth: 0.75)
             )
-            .shadow(color: .black.opacity(0.2), radius: 3, y: 1)
+            .shadow(color: .black.opacity(np.isPlaying ? 0.28 : 0.1), radius: np.isPlaying ? 4 : 1, y: 1)
+            .scaleEffect(np.isPlaying ? 1.0 : 0.88)
+            .opacity(np.isPlaying ? 1.0 : 0.75)
+            .animation(.spring(response: 0.3, dampingFraction: 0.72), value: np.isPlaying)
 
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: 1.5) {
                 Text(np.title)
                     .font(.system(size: 11.5, weight: .semibold))
                     .lineLimit(1)
+                    .id("title-\(np.title)")
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
                 Text("\(np.artist) · \(np.appName)")
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .id("artist-\(np.artist)")
+                    .transition(.opacity)
             }
+            .animation(.spring(response: 0.28, dampingFraction: 0.82), value: np.title)
 
             Spacer()
 
             HStack(spacing: 6) {
                 Button {
                     NowPlayingBridge.previousTrack(appName: np.appName)
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { engine.refresh() }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { engine.refreshNowPlaying() }
                 } label: {
                     Image(systemName: "backward.fill").font(.system(size: 10))
-                }.buttonStyle(TactileButtonStyle(scale: 0.85))
+                }.buttonStyle(TactileButtonStyle(scale: 0.82))
 
                 Button {
-                    engine.nowPlaying?.isPlaying.toggle()
+                    withAnimation(.spring(response: 0.25, dampingFraction: 0.75)) {
+                        engine.nowPlaying?.isPlaying.toggle()
+                    }
                     NowPlayingBridge.togglePlayPause(appName: np.appName)
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { engine.refresh() }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { engine.refreshNowPlaying() }
                 } label: {
                     Image(systemName: np.isPlaying ? "pause.fill" : "play.fill")
                         .font(.system(size: 11))
                         .contentTransition(.symbolEffect(.replace))
-                        .frame(width: 22, height: 22)
-                        .background(.primary.opacity(0.08), in: Circle())
-                }.buttonStyle(TactileButtonStyle(scale: 0.85))
+                        .frame(width: 24, height: 24)
+                        .background(.primary.opacity(0.09), in: Circle())
+                }.buttonStyle(TactileButtonStyle(scale: 0.82))
 
                 Button {
                     NowPlayingBridge.nextTrack(appName: np.appName)
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { engine.refresh() }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { engine.refreshNowPlaying() }
                 } label: {
                     Image(systemName: "forward.fill").font(.system(size: 10))
-                }.buttonStyle(TactileButtonStyle(scale: 0.85))
+                }.buttonStyle(TactileButtonStyle(scale: 0.82))
             }
             .foregroundStyle(.primary)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
-        .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(.primary.opacity(0.04)))
-        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(.primary.opacity(0.08), lineWidth: 0.75))
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.primary.opacity(0.045)))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(.primary.opacity(0.09), lineWidth: 0.75))
+        .transition(.opacity.combined(with: .scale(scale: 0.96)))
     }
 
     private var artworkPlaceholder: some View {
