@@ -106,7 +106,7 @@ struct VolumeBarSlider: View {
                             )
                         )
                         .frame(width: fillWidth)
-                        .animation(isDragging ? .interactiveSpring(response: 0.12, dampingFraction: 0.9) : .spring(response: 0.28, dampingFraction: 0.8), value: normalizedValue)
+                        .animation(isDragging ? nil : .spring(response: 0.25, dampingFraction: 0.85), value: normalizedValue)
                 }
 
                 // 100% unity tick mark when slider supports boost (> 1.0)
