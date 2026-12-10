@@ -1,0 +1,32 @@
+name: Release Fader
+
+on:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  build-and-release:
+    runs-on: macos-15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build Fader.app
+        run: |
+          chmod +x scripts/bundle.sh
+          ./scripts/bundle.sh
+
+      - name: Package DMG
+        run: |
+          mkdir -p dist/dmg
+          cp -R dist/Fader.app dist/dmg/
+          ln -s /Applications dist/dmg/Applications
+          hdiutil create -volname "Fader" -srcfolder dist/dmg -ov -format UDZO dist/Fader-${{ github.ref_name }}.dmg
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/Fader-${{ github.ref_name }}.dmg
+          generate_release_notes: true
