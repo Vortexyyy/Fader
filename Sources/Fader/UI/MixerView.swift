@@ -127,7 +127,7 @@ struct MixerView: View {
                     .frame(width: 24, height: 24)
                     .background(.primary.opacity(0.06), in: Circle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(TactileButtonStyle())
             .popover(isPresented: $showingRemote, arrowEdge: .bottom) {
                 remotePopover
             }
@@ -135,7 +135,7 @@ struct MixerView: View {
 
             // Pro / Mini toggle
             Button {
-                withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
                     engine.setProMode(!engine.proModeEnabled)
                 }
             } label: {
@@ -148,7 +148,7 @@ struct MixerView: View {
                         Capsule().fill(engine.proModeEnabled ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.06))
                     )
             }
-            .buttonStyle(.plain)
+            .buttonStyle(TactileButtonStyle())
 
             // Settings
             Button {
@@ -157,10 +157,12 @@ struct MixerView: View {
                 Image(systemName: "gearshape.fill")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.secondary)
+                    .rotationEffect(.degrees(showingSettings ? 60 : 0))
+                    .animation(.spring(response: 0.3, dampingFraction: 0.7), value: showingSettings)
                     .frame(width: 24, height: 24)
                     .background(.primary.opacity(0.06), in: Circle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(TactileButtonStyle())
             .popover(isPresented: $showingSettings, arrowEdge: .bottom) {
                 settingsPopover
             }
@@ -290,13 +292,14 @@ struct MixerView: View {
             ForEach(engine.profiles.prefix(4)) { profile in
                 let isActive = engine.activeProfileID == profile.id
                 Button {
-                    withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                    withAnimation(.spring(response: 0.25, dampingFraction: 0.78)) {
                         engine.applyProfile(profile)
                     }
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: profile.icon)
                             .font(.system(size: 10))
+                            .symbolEffect(.bounce, value: isActive)
                         Text(profile.name)
                             .font(.system(size: 10.5, weight: .semibold))
                             .lineLimit(1)
@@ -309,7 +312,7 @@ struct MixerView: View {
                             .fill(isActive ? Color.accentColor : Color.primary.opacity(0.05))
                     )
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(TactileButtonStyle())
             }
 
             Button {
@@ -672,31 +675,34 @@ private struct AppVolumeCard: View {
                             .frame(width: 20, height: 20)
                             .background(.red.opacity(0.1), in: Circle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(TactileButtonStyle(scale: 0.85))
                     .help("Save last 30s audio clip to Desktop")
 
                     Button(action: onTogglePin) {
                         Image(systemName: app.isPinned ? "pin.fill" : "pin")
                             .font(.system(size: 9.5, weight: .semibold))
                             .foregroundStyle(app.isPinned ? Color.orange : Color.secondary)
+                            .symbolEffect(.bounce, value: app.isPinned)
                             .frame(width: 20, height: 20)
                             .background(.primary.opacity(0.06), in: Circle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(TactileButtonStyle(scale: 0.85))
                     .help(app.isPinned ? "Unpin app" : "Pin app")
 
                     Button {
-                        withAnimation(.spring(response: 0.22, dampingFraction: 0.85)) {
+                        withAnimation(.spring(response: 0.26, dampingFraction: 0.78)) {
                             isExpanded.toggle()
                         }
                     } label: {
                         Image(systemName: "slider.horizontal.3")
                             .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(isExpanded || !app.settings.eq.isFlat || app.settings.nightMode || app.settings.crossfeed ? tintColor : .secondary)
+                            .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                            .animation(.spring(response: 0.25, dampingFraction: 0.75), value: isExpanded)
                             .frame(width: 20, height: 20)
                             .background(.primary.opacity(0.06), in: Circle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(TactileButtonStyle(scale: 0.85))
                     .help("EQ, Crossfeed, Delay, Ceiling & Dual Output")
                 }
 

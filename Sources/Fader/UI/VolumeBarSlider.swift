@@ -1,11 +1,24 @@
 import AppKit
 import SwiftUI
 
+/// Reusable spring-physics button style so every tap feels tactile and alive.
+struct TactileButtonStyle: ButtonStyle {
+    var scale: CGFloat = 0.92
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? scale : 1.0)
+            .opacity(configuration.isPressed ? 0.85 : 1.0)
+            .animation(.spring(response: 0.18, dampingFraction: 0.65), value: configuration.isPressed)
+    }
+}
+
 /// Control-Center-style tactile pill volume slider with:
+/// - Spring press-scale & ambient glow when clicked/dragged
 /// - Real-time VU meter glow behind the fill
 /// - Dynamic app-icon accent tinting
 /// - Trackpad haptic tick when magnetically snapping to 100%
-/// - Integrated mute button and monospaced numeric transition readout
+/// - Animated SF Symbol bounce on mute toggle
 struct VolumeBarSlider: View {
     let value: Float
     let range: ClosedRange<Float>
@@ -53,12 +66,12 @@ struct VolumeBarSlider: View {
             ZStack(alignment: .leading) {
                 // Recessed glass track
                 Capsule()
-                    .fill(.primary.opacity(isHovering || isDragging ? 0.12 : 0.08))
+                    .fill(.primary.opacity(isDragging ? 0.15 : (isHovering ? 0.11 : 0.08)))
 
                 // Real-time VU meter glow layer
                 if !isMuted && level > 0.02 {
                     Capsule()
-                        .fill(fillColor.opacity(0.24))
+                        .fill(fillColor.opacity(0.26))
                         .frame(width: max(height, vuWidth))
                         .animation(.linear(duration: 0.07), value: level)
                 }
@@ -69,7 +82,7 @@ struct VolumeBarSlider: View {
                         .fill(
                             LinearGradient(
                                 colors: [
-                                    fillColor.opacity(0.82),
+                                    fillColor.opacity(0.80),
                                     fillColor
                                 ],
                                 startPoint: .leading,
@@ -77,15 +90,15 @@ struct VolumeBarSlider: View {
                             )
                         )
                         .frame(width: fillWidth)
-                        .animation(isDragging ? nil : .spring(response: 0.22, dampingFraction: 0.85), value: normalizedValue)
+                        .animation(isDragging ? .interactiveSpring(response: 0.12, dampingFraction: 0.9) : .spring(response: 0.28, dampingFraction: 0.8), value: normalizedValue)
                 }
 
                 // 100% unity tick mark when slider supports boost (> 1.0)
                 if range.upperBound > 1.0 {
                     let unityFraction = CGFloat((1.0 - range.lowerBound) / (range.upperBound - range.lowerBound))
                     Rectangle()
-                        .fill(.primary.opacity(0.28))
-                        .frame(width: 1, height: height * 0.45)
+                        .fill(.primary.opacity(isDragging ? 0.45 : 0.25))
+                        .frame(width: 1.25, height: height * 0.48)
                         .offset(x: width * unityFraction)
                 }
 
@@ -98,14 +111,17 @@ struct VolumeBarSlider: View {
                                 .foregroundStyle(
                                     isMuted ? Color.red : (normalizedValue > 0.12 ? Color.white : Color.secondary)
                                 )
+                                .symbolEffect(.bounce, value: isMuted)
+                                .contentTransition(.symbolEffect(.replace))
                                 .frame(width: height, height: height)
                                 .contentShape(Circle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(TactileButtonStyle(scale: 0.84))
                     } else {
                         Image(systemName: iconName)
                             .font(.system(size: height * 0.48, weight: .semibold))
                             .foregroundStyle(normalizedValue > 0.12 ? Color.white : Color.secondary)
+                            .contentTransition(.symbolEffect(.replace))
                             .frame(width: height, height: height)
                     }
 
@@ -123,13 +139,26 @@ struct VolumeBarSlider: View {
             .clipShape(Capsule())
             .overlay(
                 Capsule()
-                    .strokeBorder(.primary.opacity(isHovering || isDragging ? 0.18 : 0.1), lineWidth: 0.75)
+                    .strokeBorder(
+                        isDragging ? fillColor.opacity(0.65) : Color.primary.opacity(isHovering ? 0.18 : 0.1),
+                        lineWidth: isDragging ? 1.1 : 0.75
+                    )
             )
+            .shadow(
+                color: isDragging && !isMuted ? fillColor.opacity(0.32) : .clear,
+                radius: isDragging ? 7 : 0,
+                y: 1
+            )
+            .scaleEffect(isDragging ? 1.022 : 1.0)
+            .animation(.spring(response: 0.22, dampingFraction: 0.7), value: isDragging)
             .contentShape(Capsule())
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { gesture in
-                        isDragging = true
+                        if !isDragging {
+                            isDragging = true
+                            NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
+                        }
                         let fraction = Float(max(0, min(1, gesture.location.x / width)))
                         let newValue = range.lowerBound + fraction * (range.upperBound - range.lowerBound)
                         if range.upperBound > 1.0 && abs(newValue - 1.0) < 0.03 {
@@ -149,7 +178,7 @@ struct VolumeBarSlider: View {
                     }
             )
             .onHover { hovering in
-                withAnimation(.easeInOut(duration: 0.15)) {
+                withAnimation(.easeInOut(duration: 0.16)) {
                     isHovering = hovering
                 }
             }
