@@ -129,7 +129,8 @@ struct MixerView: View {
                             .foregroundStyle(.tertiary)
                     }
                 }
-                .menuStyle(.borderlessButton)
+                .menuStyle(.button)
+                .buttonStyle(.plain)
                 .menuIndicator(.hidden)
                 .fixedSize()
                 .help("One-click switch system audio output")
@@ -267,18 +268,11 @@ struct MixerView: View {
         VStack(spacing: 6) {
             HStack(spacing: 10) {
                 Group {
-                    if let urlStr = np.artworkURL, let url = URL(string: urlStr) {
-                        AsyncImage(url: url) { phase in
-                            if let image = phase.image {
-                                image
-                                    .resizable()
-                                    .aspectRatio(contentMode: .fill)
-                                    .transition(.opacity)
-                            } else {
-                                artworkPlaceholder
-                            }
-                        }
-                        .id(urlStr)
+                    if let art = engine.nowPlayingArtwork {
+                        Image(nsImage: art)
+                            .resizable()
+                            .aspectRatio(contentMode: .fill)
+                            .transition(.opacity)
                     } else {
                         artworkPlaceholder
                     }

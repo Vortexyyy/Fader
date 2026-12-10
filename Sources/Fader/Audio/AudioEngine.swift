@@ -27,6 +27,8 @@ final class AudioEngine {
     var excludedApps: Set<String> = []
     var sleepTimerRemainingSeconds: Int = 0
     var nowPlaying: NowPlayingInfo? = nil
+    var nowPlayingArtwork: NSImage? = nil
+    private var lastArtworkURL: String? = nil
     var toastMessage: String? = nil
     var lastError: String? = nil
 
@@ -265,8 +267,7 @@ final class AudioEngine {
                     )
                 }
                 targetKey = sysKey
-            } else if isPlaying {
-                let name = runningApp?.localizedName ?? rawBundleID
+            } else if isPlaying, let name = runningApp?.localizedName, !name.isEmpty {
                 appMap[rawBundleID] = (
                     pid: pid,
                     name: name,
@@ -367,8 +368,23 @@ final class AudioEngine {
         Task.detached(priority: .utility) {
             let info = NowPlayingBridge.fetch()
             await MainActor.run { [weak self] in
-                if self?.nowPlaying != info {
-                    self?.nowPlaying = info
+                guard let self else { return }
+                if self.nowPlaying != info {
+                    self.nowPlaying = info
+                }
+                if let urlStr = info?.artworkURL, urlStr != self.lastArtworkURL, let url = URL(string: urlStr) {
+                    self.lastArtworkURL = urlStr
+                    Task.detached(priority: .utility) {
+                        if let (data, _) = try? await URLSession.shared.data(from: url),
+                           let img = NSImage(data: data) {
+                            await MainActor.run { [weak self] in
+                                self?.nowPlayingArtwork = img
+                            }
+                        }
+                    }
+                } else if info?.artworkURL == nil {
+                    self.lastArtworkURL = nil
+                    self.nowPlayingArtwork = nil
                 }
             }
         }
