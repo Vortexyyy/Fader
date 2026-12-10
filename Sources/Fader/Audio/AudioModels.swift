@@ -7,7 +7,7 @@ struct AudioOutputDevice: Identifiable, Hashable, Sendable {
     let uid: String
     let name: String
     let isDefault: Bool
-    let batteryLevel: Int? // 0...100 for Bluetooth/AirPods if available
+    let batteryLevel: Int?
 }
 
 struct AudioInputDevice: Identifiable, Hashable, Sendable {
@@ -27,14 +27,39 @@ struct AppEQSettings: Codable, Equatable, Sendable {
     }
 }
 
+enum AutoEQPreset: String, CaseIterable, Codable, Identifiable, Sendable {
+    case flat = "Flat"
+    case airPodsPro = "AirPods Pro"
+    case sonyXM5 = "Sony XM5"
+    case hd600 = "Sennheiser HD600"
+    case bassBoost = "Bass Boost"
+    case vocalClarity = "Vocal Clarity"
+
+    var id: String { rawValue }
+
+    var eq: AppEQSettings {
+        switch self {
+        case .flat: return AppEQSettings(bass: 0, mid: 0, treble: 0)
+        case .airPodsPro: return AppEQSettings(bass: 1.5, mid: 1.0, treble: 2.0)
+        case .sonyXM5: return AppEQSettings(bass: -3.5, mid: 1.5, treble: 2.5)
+        case .hd600: return AppEQSettings(bass: 3.0, mid: -0.5, treble: 1.0)
+        case .bassBoost: return AppEQSettings(bass: 5.5, mid: 0.0, treble: 1.0)
+        case .vocalClarity: return AppEQSettings(bass: -2.0, mid: 3.5, treble: 2.0)
+        }
+    }
+}
+
 struct SavedAppSettings: Codable, Equatable, Sendable {
     var volume: Float = 1.0
     var isMuted: Bool = false
     var outputDeviceUID: String? = nil
-    var secondaryOutputDeviceUID: String? = nil // Multi-output / dual headphones
-    var balance: Float = 0.0 // -1.0 (L) ... +1.0 (R)
+    var secondaryOutputDeviceUID: String? = nil
+    var balance: Float = 0.0
     var isMono: Bool = false
     var nightMode: Bool = false
+    var crossfeed: Bool = false
+    var delayMs: Float = 0.0       // 0 ... 500 ms lip-sync offset
+    var maxCeiling: Float = 1.5    // 0.2 ... 1.5 volume cap
     var eq: AppEQSettings = AppEQSettings()
 
     var isDefault: Bool {
@@ -45,6 +70,9 @@ struct SavedAppSettings: Codable, Equatable, Sendable {
         abs(balance) <= 0.01 &&
         !isMono &&
         !nightMode &&
+        !crossfeed &&
+        delayMs < 1.0 &&
+        abs(maxCeiling - 1.5) <= 0.01 &&
         eq.isFlat
     }
 }
@@ -53,11 +81,28 @@ struct MixerProfile: Identifiable, Codable, Equatable, Sendable {
     var id: String
     var name: String
     var icon: String
+    var triggerBundleIDs: [String] = [] // App-triggered auto-switch
     var appSettings: [String: SavedAppSettings]
 }
 
+struct NowPlayingInfo: Equatable, Sendable {
+    var title: String
+    var artist: String
+    var appName: String
+    var isPlaying: Bool
+}
+
+struct FaderExportConfig: Codable, Sendable {
+    var deviceMixes: [String: [String: SavedAppSettings]]
+    var pinnedApps: [String]
+    var excludedApps: [String]
+    var profiles: [MixerProfile]
+    var autoDuckingEnabled: Bool
+    var nightScheduleEnabled: Bool
+}
+
 struct AudioApp: Identifiable, Equatable {
-    let id: String // bundleID or fallback pid key
+    let id: String
     let pid: pid_t
     let processObjectIDs: [AudioObjectID]
     let name: String
@@ -65,7 +110,8 @@ struct AudioApp: Identifiable, Equatable {
     let icon: NSImage?
     var isPlaying: Bool
     var isPinned: Bool
-    var level: Float // 0.0 ... 1.0 live VU meter
+    var isSoloed: Bool
+    var level: Float
     var settings: SavedAppSettings
 
     var volume: Float {
@@ -90,6 +136,7 @@ struct AudioApp: Identifiable, Equatable {
         lhs.name == rhs.name &&
         lhs.isPlaying == rhs.isPlaying &&
         lhs.isPinned == rhs.isPinned &&
+        lhs.isSoloed == rhs.isSoloed &&
         abs(lhs.level - rhs.level) < 0.01 &&
         lhs.settings == rhs.settings
     }

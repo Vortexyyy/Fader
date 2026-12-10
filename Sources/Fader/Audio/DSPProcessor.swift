@@ -71,14 +71,27 @@ struct BiquadFilter: Sendable {
     }
 }
 
-/// Real-time 3-band EQ + Night Mode dynamics processor (allocation-free).
+/// Real-time 3-band EQ, BS2B Headphone Crossfeed, Night Mode compressor, and Lip-Sync Delay.
 struct RealTimeDSP: Sendable {
     var lowShelf = BiquadFilter()
     var midPeak = BiquadFilter()
     var highShelf = BiquadFilter()
     var lastEQ = AppEQSettings()
     var envelope: Float = 0.0
+    var crossfeedLP_L: Float = 0.0
+    var crossfeedLP_R: Float = 0.0
     var sampleRate: Float = 48000.0
+
+    // Pre-allocated 500ms stereo delay line (48000 * 0.5 = 24000 frames)
+    private var delayL: [Float]
+    private var delayR: [Float]
+    private var delayWriteIdx: Int = 0
+    private let maxDelayFrames: Int = 24000
+
+    init() {
+        self.delayL = [Float](repeating: 0, count: 24000)
+        self.delayR = [Float](repeating: 0, count: 24000)
+    }
 
     mutating func updateEQIfNeeded(_ eq: AppEQSettings) {
         guard eq != lastEQ else { return }
@@ -96,24 +109,52 @@ struct RealTimeDSP: Sendable {
         balance: Float,
         isMono: Bool,
         nightMode: Bool,
+        crossfeed: Bool,
+        delayMs: Float,
         eqActive: Bool
     ) -> (Float, Float) {
         var l = left
         var r = right
 
+        // 1. Optional Lip-Sync Audio Delay (0...500ms)
+        if delayMs >= 1.0 {
+            delayL[delayWriteIdx] = l
+            delayR[delayWriteIdx] = r
+            let delayFrames = min(maxDelayFrames - 1, max(1, Int(delayMs * sampleRate / 1000.0)))
+            var readIdx = delayWriteIdx - delayFrames
+            if readIdx < 0 { readIdx += maxDelayFrames }
+            l = delayL[readIdx]
+            r = delayR[readIdx]
+            delayWriteIdx += 1
+            if delayWriteIdx >= maxDelayFrames { delayWriteIdx = 0 }
+        }
+
+        // 2. Mono downmix
         if isMono {
             let m = 0.5 * (l + r)
             l = m
             r = m
         }
 
+        // 3. BS2B-style Headphone Crossfeed (low-passed opposite channel bleed)
+        if crossfeed && !isMono {
+            let lpAlpha: Float = 0.09 // ~700Hz low-pass
+            crossfeedLP_L += lpAlpha * (l - crossfeedLP_L)
+            crossfeedLP_R += lpAlpha * (r - crossfeedLP_R)
+            let newL = l * 0.85 + crossfeedLP_R * 0.28
+            let newR = r * 0.85 + crossfeedLP_L * 0.28
+            l = newL
+            r = newR
+        }
+
+        // 4. 3-Band EQ
         if eqActive {
             l = highShelf.processLeft(midPeak.processLeft(lowShelf.processLeft(l)))
             r = highShelf.processRight(midPeak.processRight(lowShelf.processRight(r)))
         }
 
+        // 5. Night Mode dynamic range compressor
         if nightMode {
-            // Smooth RMS-style dynamic range compressor for late-night listening
             let peak = max(abs(l), abs(r))
             let coeff: Float = peak > envelope ? 0.05 : 0.0008
             envelope += coeff * (peak - envelope)
@@ -129,7 +170,7 @@ struct RealTimeDSP: Sendable {
             r *= compGain
         }
 
-        // Balance (-1 = full left, +1 = full right)
+        // 6. Stereo Balance + Gain + Soft Limiter
         let leftPan = balance > 0 ? (1.0 - balance) : 1.0
         let rightPan = balance < 0 ? (1.0 + balance) : 1.0
 

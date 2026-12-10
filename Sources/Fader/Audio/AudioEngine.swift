@@ -10,14 +10,23 @@ final class AudioEngine {
     var outputDevices: [AudioOutputDevice] = []
     var inputDevices: [AudioInputDevice] = []
     var masterVolume: Float = 1.0
+    var masterSpectrum: [Float] = [Float](repeating: 0, count: 12)
     var isMicMuted: Bool = false
     var autoDuckingEnabled: Bool = false
+    var nightScheduleEnabled: Bool = false
+    var notchModeEnabled: Bool = false
     var proModeEnabled: Bool = true
     var launchAtLogin: Bool = false
     var onboardingCompleted: Bool = false
     var activeProfileID: String? = nil
+    var selectedAutoEQ: AutoEQPreset = .flat
+    var soloedAppID: String? = nil
     var profiles: [MixerProfile] = []
-    var lastError: String?
+    var excludedApps: Set<String> = []
+    var sleepTimerRemainingSeconds: Int = 0
+    var nowPlaying: NowPlayingInfo? = nil
+    var toastMessage: String? = nil
+    var lastError: String? = nil
 
     private let store = SettingsStore()
     private var controllers: [String: ProcessTapController] = [:]
@@ -25,9 +34,14 @@ final class AudioEngine {
     private var pinnedApps: Set<String> = []
     private var currentDefaultDeviceUID: String = "default"
     private var batteryMap: [String: Int] = [:]
+    private var lastCoreAudioProcCount: Int = 0
+    private var lastTriggeredProfileID: String? = nil
     private var pollTimer: Timer?
     private var vuTimer: Timer?
-    private var batteryTick = 0
+    private var sleepTimer: Timer?
+    private var sleepInitialMaster: Float = 1.0
+    private var sleepTotalSeconds: Int = 0
+    private var tickCount = 0
     private let ownPID = ProcessInfo.processInfo.processIdentifier
 
     private static let callBundleIDs: Set<String> = [
@@ -38,19 +52,17 @@ final class AudioEngine {
         "com.tinyspeck.slackmacgap"
     ]
 
-    var hasAnyMutedApp: Bool {
-        apps.contains(where: \.isMuted)
-    }
-
-    var hasAnyBoostedApp: Bool {
-        apps.contains(where: { !$0.isMuted && $0.volume > 1.005 })
-    }
+    var hasAnyMutedApp: Bool { apps.contains(where: \.isMuted) }
+    var hasAnyBoostedApp: Bool { apps.contains(where: { !$0.isMuted && $0.volume > 1.005 }) }
 
     init() {
         deviceMixes = store.loadDeviceMixes()
         pinnedApps = store.loadPinnedApps()
+        excludedApps = store.loadExcludedApps()
         profiles = store.loadProfiles()
         autoDuckingEnabled = store.autoDuckingEnabled
+        nightScheduleEnabled = store.nightScheduleEnabled
+        notchModeEnabled = store.notchModeEnabled
         proModeEnabled = store.proModeEnabled
         launchAtLogin = store.launchAtLogin
         onboardingCompleted = store.onboardingCompleted
@@ -68,22 +80,33 @@ final class AudioEngine {
         }
 
         vuTimer?.invalidate()
-        vuTimer = Timer.scheduledTimer(withTimeInterval: 0.08, repeats: true) { [weak self] _ in
+        vuTimer = Timer.scheduledTimer(withTimeInterval: 0.075, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                self?.updateVULevels()
+                self?.updateMetrics()
             }
         }
     }
 
-    private func updateVULevels() {
-        guard !controllers.isEmpty else { return }
+    private func updateMetrics() {
+        guard !controllers.isEmpty else {
+            if masterSpectrum.contains(where: { $0 > 0.01 }) {
+                masterSpectrum = [Float](repeating: 0, count: 12)
+            }
+            return
+        }
+        var combined = [Float](repeating: 0, count: 12)
         for i in apps.indices {
             if let controller = controllers[apps[i].id] {
                 apps[i].level = controller.currentLevel()
+                let spec = controller.currentSpectrum()
+                for b in 0..<min(12, spec.count) {
+                    combined[b] = max(combined[b], spec[b])
+                }
             } else {
                 apps[i].level = 0.0
             }
         }
+        masterSpectrum = combined
     }
 
     private var currentMix: [String: SavedAppSettings] {
@@ -94,15 +117,30 @@ final class AudioEngine {
         }
     }
 
+    func showToast(_ message: String) {
+        toastMessage = message
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2.2))
+            if self.toastMessage == message {
+                self.toastMessage = nil
+            }
+        }
+    }
+
     func refresh() {
-        // Refresh Bluetooth batteries periodically (~every 15s) on a background queue
-        batteryTick += 1
-        if batteryTick == 1 || batteryTick % 10 == 0 {
+        tickCount += 1
+
+        // Periodically refresh Bluetooth batteries & Now Playing (~every 6s / 15s)
+        if tickCount == 1 || tickCount % 10 == 0 {
             Task.detached(priority: .utility) {
                 let map = CoreAudioHelpers.fetchBluetoothBatteries()
-                await MainActor.run { [weak self] in
-                    self?.batteryMap = map
-                }
+                await MainActor.run { [weak self] in self?.batteryMap = map }
+            }
+        }
+        if tickCount == 1 || tickCount % 4 == 0 {
+            Task.detached(priority: .utility) {
+                let info = NowPlayingBridge.fetch()
+                await MainActor.run { [weak self] in self?.nowPlaying = info }
             }
         }
 
@@ -114,11 +152,17 @@ final class AudioEngine {
             masterVolume = sysVol
         }
 
-        // Per-device volume memory: detect default output device switch
+        // Time-of-day Night Schedule (23:00 - 07:00): cap Master at 60%
+        let hour = Calendar.current.component(.hour, from: Date())
+        let isNightHours = nightScheduleEnabled && (hour >= 23 || hour < 7)
+        if isNightHours && masterVolume > 0.60 {
+            setMasterVolume(0.60)
+        }
+
+        // Per-device volume memory
         let newDefaultUID = outputDevices.first(where: \.isDefault)?.uid ?? "default"
         if newDefaultUID != currentDefaultDeviceUID {
             currentDefaultDeviceUID = newDefaultUID
-            // Rebuild active taps for the new default device's saved mix
             stopAll()
         }
 
@@ -129,8 +173,22 @@ final class AudioEngine {
         let regularApps = NSWorkspace.shared.runningApplications.filter {
             $0.activationPolicy == .regular && $0.processIdentifier != ownPID
         }
+        let runningBundleIDs = Set(regularApps.compactMap(\.bundleIdentifier))
+
+        // App-triggered profile automation
+        for profile in profiles where !profile.triggerBundleIDs.isEmpty {
+            if !runningBundleIDs.isDisjoint(with: profile.triggerBundleIDs) {
+                if lastTriggeredProfileID != profile.id {
+                    lastTriggeredProfileID = profile.id
+                    applyProfile(profile)
+                    return
+                }
+            }
+        }
+
         for app in regularApps {
             let bundleID = app.bundleIdentifier ?? "pid.\(app.processIdentifier)"
+            guard !excludedApps.contains(bundleID) else { continue }
             let name = app.localizedName ?? bundleID
             appMap[bundleID] = (
                 pid: app.processIdentifier,
@@ -142,8 +200,14 @@ final class AudioEngine {
             )
         }
 
-        // 2. Attach CoreAudio processes (grouping helper renderers under parent app)
+        // 2. Attach CoreAudio processes + coreaudiod watchdog
         let processIDs = CoreAudioHelpers.getAllProcessObjectIDs()
+        if lastCoreAudioProcCount > 0 && processIDs.isEmpty && !controllers.isEmpty {
+            // coreaudiod likely restarted — reset stale taps so they re-attach cleanly
+            stopAll()
+        }
+        lastCoreAudioProcCount = processIDs.count
+
         for procID in processIDs {
             guard let pid = CoreAudioHelpers.getProcessPID(procID),
                   pid != ownPID,
@@ -152,6 +216,7 @@ final class AudioEngine {
             let isPlaying = CoreAudioHelpers.isProcessRunningOutput(procID)
             let runningApp = NSRunningApplication(processIdentifier: pid)
             let rawBundleID = runningApp?.bundleIdentifier ?? "pid.\(pid)"
+            guard !excludedApps.contains(rawBundleID) else { continue }
 
             let targetKey: String
             if appMap[rawBundleID] != nil {
@@ -180,19 +245,17 @@ final class AudioEngine {
             }
         }
 
-        // Auto-ducking detection: is any call app currently playing audio?
         let isCallActive = autoDuckingEnabled && appMap.contains { key, entry in
             entry.isPlaying && Self.callBundleIDs.contains(key)
         }
 
-        // 3. Build visible list: playing audio, pinned, or custom settings on a live audio process
+        // 3. Build visible list
         var discovered: [AudioApp] = []
         var activeKeys = Set<String>()
 
         for (key, entry) in appMap {
             var saved = currentMix[key] ?? SavedAppSettings()
 
-            // Auto-fallback if a routed output device was disconnected
             if let routed = saved.outputDeviceUID, !validOutputUIDs.contains(routed) {
                 saved.outputDeviceUID = nil
                 var mix = currentMix
@@ -206,6 +269,10 @@ final class AudioEngine {
                 currentMix = mix
             }
 
+            if isNightHours {
+                saved.nightMode = true
+            }
+
             let isPinned = pinnedApps.contains(key)
             let hasCustom = !saved.isDefault
             guard entry.isPlaying || isPinned || (hasCustom && !entry.procIDs.isEmpty) else {
@@ -214,6 +281,7 @@ final class AudioEngine {
 
             activeKeys.insert(key)
             let existingLevel = controllers[key]?.currentLevel() ?? 0.0
+            let isSoloed = (soloedAppID == key)
             let audioApp = AudioApp(
                 id: key,
                 pid: entry.pid,
@@ -223,13 +291,21 @@ final class AudioEngine {
                 icon: entry.icon,
                 isPlaying: entry.isPlaying,
                 isPinned: isPinned,
+                isSoloed: isSoloed,
                 level: existingLevel,
                 settings: saved
             )
             discovered.append(audioApp)
 
-            let duckMultiplier: Float = (isCallActive && !Self.callBundleIDs.contains(key)) ? 0.25 : 1.0
-            syncTap(for: audioApp, duckMultiplier: duckMultiplier)
+            let effectiveDuck: Float
+            if let soloID = soloedAppID, soloID != key {
+                effectiveDuck = 0.0
+            } else if isCallActive && !Self.callBundleIDs.contains(key) {
+                effectiveDuck = 0.25
+            } else {
+                effectiveDuck = 1.0
+            }
+            syncTap(for: audioApp, duckMultiplier: effectiveDuck)
         }
 
         for (key, controller) in controllers where !activeKeys.contains(key) {
@@ -244,7 +320,7 @@ final class AudioEngine {
         }
     }
 
-    // MARK: - Master & Mic Controls
+    // MARK: - Master, Mic & Sleep Timer
 
     func setMasterVolume(_ value: Float) {
         masterVolume = max(0, min(1, value))
@@ -261,12 +337,41 @@ final class AudioEngine {
         refresh()
     }
 
+    func startSleepTimer(minutes: Int) {
+        cancelSleepTimer()
+        sleepTotalSeconds = minutes * 60
+        sleepTimerRemainingSeconds = sleepTotalSeconds
+        sleepInitialMaster = masterVolume
+        showToast("Sleep fade: \(minutes)m")
+
+        sleepTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.sleepTimerRemainingSeconds -= 1
+                let fraction = Float(max(0, self.sleepTimerRemainingSeconds)) / Float(max(1, self.sleepTotalSeconds))
+                self.setMasterVolume(self.sleepInitialMaster * fraction)
+                if self.sleepTimerRemainingSeconds <= 0 {
+                    self.cancelSleepTimer()
+                    NowPlayingBridge.pause()
+                    self.showToast("Sleep timer finished")
+                }
+            }
+        }
+    }
+
+    func cancelSleepTimer() {
+        sleepTimer?.invalidate()
+        sleepTimer = nil
+        sleepTimerRemainingSeconds = 0
+    }
+
     // MARK: - Per-App Controls
 
     func updateAppSettings(_ appID: String, mutate: (inout SavedAppSettings) -> Void) {
         guard let index = apps.firstIndex(where: { $0.id == appID }) else { return }
         var updated = apps[index].settings
         mutate(&updated)
+        updated.volume = min(updated.volume, updated.maxCeiling)
         apps[index].settings = updated
 
         var mix = currentMix
@@ -277,18 +382,33 @@ final class AudioEngine {
         }
         currentMix = mix
         activeProfileID = nil
-        syncTap(for: apps[index], duckMultiplier: 1.0)
+
+        let duck: Float = (soloedAppID != nil && soloedAppID != appID) ? 0.0 : 1.0
+        syncTap(for: apps[index], duckMultiplier: duck)
     }
 
     func setVolume(for appID: String, volume: Float) {
         updateAppSettings(appID) { s in
-            s.volume = max(0, min(1.5, volume))
+            s.volume = max(0, min(s.maxCeiling, volume))
             if s.volume > 0 && s.isMuted { s.isMuted = false }
         }
     }
 
     func toggleMute(for appID: String) {
         updateAppSettings(appID) { $0.isMuted.toggle() }
+    }
+
+    func toggleSolo(for appID: String) {
+        if soloedAppID == appID {
+            soloedAppID = nil
+            showToast("Solo cleared")
+        } else {
+            soloedAppID = appID
+            if let name = apps.first(where: { $0.id == appID })?.name {
+                showToast("Solo: \(name)")
+            }
+        }
+        refresh()
     }
 
     func setOutputDevice(for appID: String, deviceUID: String?) {
@@ -302,13 +422,25 @@ final class AudioEngine {
     }
 
     func togglePin(for appID: String) {
-        if pinnedApps.contains(appID) {
-            pinnedApps.remove(appID)
-        } else {
-            pinnedApps.insert(appID)
-        }
+        if pinnedApps.contains(appID) { pinnedApps.remove(appID) }
+        else { pinnedApps.insert(appID) }
         store.savePinnedApps(pinnedApps)
         refresh()
+    }
+
+    func excludeApp(_ appID: String) {
+        excludedApps.insert(appID)
+        store.saveExcludedApps(excludedApps)
+        if let existing = controllers.removeValue(forKey: appID) { existing.stop() }
+        refresh()
+        showToast("App hidden")
+    }
+
+    func clearExcludedApps() {
+        excludedApps.removeAll()
+        store.saveExcludedApps(excludedApps)
+        refresh()
+        showToast("Restored hidden apps")
     }
 
     func resetApp(_ appID: String) {
@@ -316,12 +448,120 @@ final class AudioEngine {
         updateAppSettings(appID) { $0 = SavedAppSettings() }
     }
 
-    // MARK: - Preferences & Profiles
+    func saveClip(for appID: String) {
+        guard let app = apps.first(where: { $0.id == appID }) else { return }
+        if controllers[appID] == nil && !app.processObjectIDs.isEmpty {
+            syncTap(for: app, duckMultiplier: 1.0, forceStart: true)
+        }
+        guard let controller = controllers[appID] else {
+            showToast("Play audio first to clip")
+            return
+        }
+        do {
+            let url = try controller.saveClip(appName: app.name)
+            showToast("Saved clip: \(url.lastPathComponent)")
+        } catch {
+            showToast("Clip failed: \(error.localizedDescription)")
+        }
+    }
+
+    // MARK: - AutoEQ, Profiles & Config Export/Import
+
+    func applyAutoEQ(_ preset: AutoEQPreset) {
+        selectedAutoEQ = preset
+        for app in apps {
+            updateAppSettings(app.id) { $0.eq = preset.eq }
+        }
+        showToast("AutoEQ: \(preset.rawValue)")
+    }
+
+    func applyProfile(_ profile: MixerProfile) {
+        stopAll()
+        var mix = currentMix
+        for (bundleID, settings) in profile.appSettings {
+            mix[bundleID] = settings
+        }
+        currentMix = mix
+        activeProfileID = profile.id
+        refresh()
+        showToast("Profile: \(profile.name)")
+    }
+
+    func snapshotCurrentAsProfile(name: String, icon: String = "slider.horizontal.below.rectangle") {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let profile = MixerProfile(
+            id: UUID().uuidString,
+            name: trimmed,
+            icon: icon,
+            appSettings: currentMix
+        )
+        profiles.append(profile)
+        store.saveProfiles(profiles)
+        activeProfileID = profile.id
+        showToast("Saved profile: \(trimmed)")
+    }
+
+    func exportConfigJSON() {
+        let config = FaderExportConfig(
+            deviceMixes: deviceMixes,
+            pinnedApps: Array(pinnedApps),
+            excludedApps: Array(excludedApps),
+            profiles: profiles,
+            autoDuckingEnabled: autoDuckingEnabled,
+            nightScheduleEnabled: nightScheduleEnabled
+        )
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "fader-config.json"
+        panel.allowedContentTypes = [.json]
+        if panel.runModal() == .OK, let url = panel.url,
+           let data = try? JSONEncoder().encode(config) {
+            try? data.write(to: url)
+            showToast("Exported config")
+        }
+    }
+
+    func importConfigJSON() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.json]
+        if panel.runModal() == .OK, let url = panel.url,
+           let data = try? Data(contentsOf: url),
+           let config = try? JSONDecoder().decode(FaderExportConfig.self, from: data) {
+            deviceMixes = config.deviceMixes
+            pinnedApps = Set(config.pinnedApps)
+            excludedApps = Set(config.excludedApps)
+            profiles = config.profiles
+            autoDuckingEnabled = config.autoDuckingEnabled
+            nightScheduleEnabled = config.nightScheduleEnabled
+
+            store.saveDeviceMixes(deviceMixes)
+            store.savePinnedApps(pinnedApps)
+            store.saveExcludedApps(excludedApps)
+            store.saveProfiles(profiles)
+            store.autoDuckingEnabled = autoDuckingEnabled
+            store.nightScheduleEnabled = nightScheduleEnabled
+            refresh()
+            showToast("Imported config")
+        }
+    }
+
+    // MARK: - Preferences
 
     func setAutoDucking(_ enabled: Bool) {
         autoDuckingEnabled = enabled
         store.autoDuckingEnabled = enabled
         refresh()
+    }
+
+    func setNightSchedule(_ enabled: Bool) {
+        nightScheduleEnabled = enabled
+        store.nightScheduleEnabled = enabled
+        refresh()
+    }
+
+    func setNotchMode(_ enabled: Bool) {
+        notchModeEnabled = enabled
+        store.notchModeEnabled = enabled
     }
 
     func setProMode(_ enabled: Bool) {
@@ -339,18 +579,7 @@ final class AudioEngine {
         store.onboardingCompleted = true
     }
 
-    func applyProfile(_ profile: MixerProfile) {
-        stopAll()
-        var mix = currentMix
-        for (bundleID, settings) in profile.appSettings {
-            mix[bundleID] = settings
-        }
-        currentMix = mix
-        activeProfileID = profile.id
-        refresh()
-    }
-
-    // MARK: - Focused App Hotkey Actions
+    // MARK: - Hotkey & URL Scheme Helpers
 
     func adjustFocusedAppVolume(delta: Float) -> AudioApp? {
         guard let front = NSWorkspace.shared.frontmostApplication,
@@ -360,8 +589,7 @@ final class AudioEngine {
             refresh()
         }
         guard let app = apps.first(where: { $0.id == bundleID }) else { return nil }
-        let next = max(0, min(1.5, app.volume + delta))
-        setVolume(for: bundleID, volume: next)
+        setVolume(for: bundleID, volume: app.volume + delta)
         return apps.first(where: { $0.id == bundleID })
     }
 
@@ -376,8 +604,6 @@ final class AudioEngine {
         toggleMute(for: bundleID)
         return apps.first(where: { $0.id == bundleID })
     }
-
-    // MARK: - URL Scheme (fader://set?app=Spotify&vol=50)
 
     func handleURL(_ url: URL) {
         guard url.scheme?.lowercased() == "fader",
@@ -397,6 +623,11 @@ final class AudioEngine {
                let target = apps.first(where: { $0.name.localizedCaseInsensitiveContains(appName) || $0.bundleID.localizedCaseInsensitiveContains(appName) }) {
                 toggleMute(for: target.id)
             }
+        case "solo":
+            if let appName = query["app"],
+               let target = apps.first(where: { $0.name.localizedCaseInsensitiveContains(appName) || $0.bundleID.localizedCaseInsensitiveContains(appName) }) {
+                toggleSolo(for: target.id)
+            }
         case "profile":
             if let name = query["name"],
                let profile = profiles.first(where: { $0.name.localizedCaseInsensitiveContains(name) }) {
@@ -414,8 +645,8 @@ final class AudioEngine {
         controllers.removeAll()
     }
 
-    private func syncTap(for app: AudioApp, duckMultiplier: Float) {
-        let needsTap = !app.settings.isDefault || duckMultiplier < 0.99
+    private func syncTap(for app: AudioApp, duckMultiplier: Float, forceStart: Bool = false) {
+        let needsTap = forceStart || !app.settings.isDefault || duckMultiplier < 0.99
         if !needsTap || app.processObjectIDs.isEmpty {
             if let existing = controllers.removeValue(forKey: app.id) {
                 existing.stop()

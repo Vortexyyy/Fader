@@ -3,19 +3,120 @@ import CoreAudio
 import Foundation
 import os
 
-/// Real-time audio parameters & live VU level shared between UI and CoreAudio's HAL IO thread.
+/// Rolling 30-second stereo Float32 ring buffer for instant "ShadowPlay for Audio" clipping.
+final class ClipRingBuffer: @unchecked Sendable {
+    private let lock = OSAllocatedUnfairLock()
+    private let capacitySamples: Int
+    private var buffer: [Float]
+    private var writeIndex: Int = 0
+    private var totalWritten: Int = 0
+    let sampleRate: Int = 48000
+    let channels: Int = 2
+
+    init(seconds: Int = 30) {
+        self.capacitySamples = seconds * 48000 * 2
+        self.buffer = [Float](repeating: 0, count: self.capacitySamples)
+    }
+
+    func append(left: Float, right: Float) {
+        // Lock-free-ish fast append (called per-buffer in batch below)
+        buffer[writeIndex] = left
+        writeIndex = (writeIndex + 1) % capacitySamples
+        buffer[writeIndex] = right
+        writeIndex = (writeIndex + 1) % capacitySamples
+        totalWritten = min(capacitySamples, totalWritten + 2)
+    }
+
+    func appendBatch(_ ptr: UnsafePointer<Float>, count: Int) {
+        guard count > 0 else { return }
+        lock.withLockUnchecked {
+            let cap = capacitySamples
+            var idx = writeIndex
+            var remaining = count
+            var srcOffset = 0
+            while remaining > 0 {
+                let chunk = min(remaining, cap - idx)
+                buffer.withUnsafeMutableBufferPointer { dst in
+                    dst.baseAddress!.advanced(by: idx).update(from: ptr.advanced(by: srcOffset), count: chunk)
+                }
+                idx = (idx + chunk) % cap
+                srcOffset += chunk
+                remaining -= chunk
+            }
+            writeIndex = idx
+            totalWritten = min(cap, totalWritten + count)
+        }
+    }
+
+    /// Exports the last N seconds to a standard 16-bit PCM WAV file in ~/Desktop/Fader Clips/.
+    func exportWAV(appName: String) throws -> URL {
+        let snapshot: [Float] = lock.withLock {
+            guard totalWritten > 0 else { return [] }
+            if totalWritten < capacitySamples {
+                return Array(buffer[0..<totalWritten])
+            } else {
+                return Array(buffer[writeIndex..<capacitySamples]) + Array(buffer[0..<writeIndex])
+            }
+        }
+
+        let dir = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Desktop/Fader Clips", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        let safeName = appName.replacingOccurrences(of: "/", with: "-")
+        let df = DateFormatter()
+        df.dateFormat = "yyyy-MM-dd_HH-mm-ss"
+        let url = dir.appendingPathComponent("\(safeName)_\(df.string(from: Date())).wav")
+
+        // Convert Float32 to Int16 PCM
+        var pcm = Data(capacity: snapshot.count * 2)
+        for s in snapshot {
+            let clamped = max(-1.0, min(1.0, s))
+            var i16 = Int16(clamped * 32767.0).littleEndian
+            withUnsafeBytes(of: &i16) { pcm.append(contentsOf: $0) }
+        }
+
+        var header = Data()
+        let dataSize = UInt32(pcm.count)
+        let fileSize = UInt32(36 + dataSize)
+        let byteRate = UInt32(sampleRate * channels * 2)
+        let blockAlign = UInt16(channels * 2)
+
+        header.append("RIFF".data(using: .ascii)!)
+        header.append(contentsOf: withUnsafeBytes(of: fileSize.littleEndian) { Array($0) })
+        header.append("WAVEfmt ".data(using: .ascii)!)
+        header.append(contentsOf: withUnsafeBytes(of: UInt32(16).littleEndian) { Array($0) })
+        header.append(contentsOf: withUnsafeBytes(of: UInt16(1).littleEndian) { Array($0) }) // PCM
+        header.append(contentsOf: withUnsafeBytes(of: UInt16(channels).littleEndian) { Array($0) })
+        header.append(contentsOf: withUnsafeBytes(of: UInt32(sampleRate).littleEndian) { Array($0) })
+        header.append(contentsOf: withUnsafeBytes(of: byteRate.littleEndian) { Array($0) })
+        header.append(contentsOf: withUnsafeBytes(of: blockAlign.littleEndian) { Array($0) })
+        header.append(contentsOf: withUnsafeBytes(of: UInt16(16).littleEndian) { Array($0) })
+        header.append("data".data(using: .ascii)!)
+        header.append(contentsOf: withUnsafeBytes(of: dataSize.littleEndian) { Array($0) })
+        header.append(pcm)
+
+        try header.write(to: url)
+        return url
+    }
+}
+
+/// Real-time audio parameters, VU level, and 12-band spectrum shared between UI and HAL IO thread.
 final class TapDSPState: @unchecked Sendable {
     struct State {
         var settings: SavedAppSettings
         var currentGain: Float = 1.0
         var duckMultiplier: Float = 1.0
         var vuLevel: Float = 0.0
+        var spectrum: [Float] = [Float](repeating: 0, count: 12)
     }
 
     private let lock: OSAllocatedUnfairLock<State>
 
     init(settings: SavedAppSettings) {
-        self.lock = OSAllocatedUnfairLock(initialState: State(settings: settings, currentGain: settings.isMuted ? 0.0 : settings.volume))
+        self.lock = OSAllocatedUnfairLock(
+            initialState: State(settings: settings, currentGain: settings.isMuted ? 0.0 : min(settings.volume, settings.maxCeiling))
+        )
     }
 
     func update(settings: SavedAppSettings, duckMultiplier: Float) {
@@ -27,28 +128,36 @@ final class TapDSPState: @unchecked Sendable {
 
     func readForIO() -> (settings: SavedAppSettings, startGain: Float, targetGain: Float) {
         lock.withLock { state in
-            let target = state.settings.isMuted ? 0.0 : max(0.0, min(1.5, state.settings.volume * state.duckMultiplier))
+            let capped = min(state.settings.volume, state.settings.maxCeiling)
+            let target = state.settings.isMuted ? 0.0 : max(0.0, min(1.5, capped * state.duckMultiplier))
             let start = state.currentGain
             state.currentGain = target
             return (state.settings, start, target)
         }
     }
 
-    func writeVU(_ rms: Float) {
+    func writeMetrics(rms: Float, bands: [Float]) {
         lock.withLock { state in
-            // Smooth decay for crisp visual metering
             state.vuLevel = rms > state.vuLevel ? rms : (state.vuLevel * 0.72 + rms * 0.28)
+            for i in 0..<min(state.spectrum.count, bands.count) {
+                let v = bands[i]
+                state.spectrum[i] = v > state.spectrum[i] ? v : (state.spectrum[i] * 0.68 + v * 0.32)
+            }
         }
     }
 
     func readVU() -> Float {
         lock.withLock { $0.vuLevel }
     }
+
+    func readSpectrum() -> [Float] {
+        lock.withLock { $0.spectrum }
+    }
 }
 
 /// Captures an app's processes using macOS's CoreAudio Process Tap API,
-/// runs real-time DSP (gain, 3-band EQ, Night Mode compressor, balance, mono, VU metering),
-/// and routes synchronously to one or two output devices.
+/// runs real-time DSP (gain, 3-band EQ, BS2B crossfeed, Night Mode, lip-sync delay, balance, mono,
+/// VU + 12-band spectrum, 30s rolling clip buffer), and routes synchronously to one or two output devices.
 final class ProcessTapController {
     let processObjectIDs: [AudioObjectID]
     let outputDeviceUID: String
@@ -58,6 +167,7 @@ final class ProcessTapController {
     private var aggregateDeviceID: AudioDeviceID = kAudioObjectUnknown
     private var ioProcID: AudioDeviceIOProcID?
     private let dspState: TapDSPState
+    private let clipBuffer = ClipRingBuffer(seconds: 30)
 
     init(
         processObjectIDs: [AudioObjectID],
@@ -84,6 +194,14 @@ final class ProcessTapController {
 
     func currentLevel() -> Float {
         dspState.readVU()
+    }
+
+    func currentSpectrum() -> [Float] {
+        dspState.readSpectrum()
+    }
+
+    func saveClip(appName: String) throws -> URL {
+        try clipBuffer.exportWAV(appName: appName)
     }
 
     private func start() throws {
@@ -137,10 +255,10 @@ final class ProcessTapController {
         self.aggregateDeviceID = newAggID
 
         let state = self.dspState
+        let clipBuf = self.clipBuffer
         var dsp = RealTimeDSP()
         var newIOProcID: AudioDeviceIOProcID?
 
-        // Pass nil for the dispatch queue so the IOProc runs synchronously on the HAL real-time IO thread.
         let procStatus = AudioDeviceCreateIOProcIDWithBlock(&newIOProcID, newAggID, nil) { _, inInputData, _, outOutputData, _ in
             let inBuffers = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: inInputData))
             let outBuffers = UnsafeMutableAudioBufferListPointer(outOutputData)
@@ -153,7 +271,7 @@ final class ProcessTapController {
                         memset(outData, 0, Int(outBuffers[i].mDataByteSize))
                     }
                 }
-                state.writeVU(0.0)
+                state.writeMetrics(rms: 0.0, bands: [Float](repeating: 0, count: 12))
                 return
             }
 
@@ -162,9 +280,6 @@ final class ProcessTapController {
                 dsp.updateEQIfNeeded(settings.eq)
             }
 
-            var sumSquares: Float = 0.0
-            var totalSamples = 0
-
             guard let firstIn = inBuffers.first,
                   let inData = firstIn.mData else { return }
 
@@ -172,7 +287,10 @@ final class ProcessTapController {
             let inSampleCount = Int(firstIn.mDataByteSize) / MemoryLayout<Float32>.size
             let inPtr = inData.assumingMemoryBound(to: Float32.self)
 
-            // Write processed audio to every output buffer (supports single & multi-output stacked devices)
+            var sumSquares: Float = 0.0
+            var totalSamples = 0
+            var bands = [Float](repeating: 0, count: 12)
+
             for outIdx in 0..<outBuffers.count {
                 guard let outData = outBuffers[outIdx].mData else { continue }
                 let outByteCount = Int(min(firstIn.mDataByteSize, outBuffers[outIdx].mDataByteSize))
@@ -195,6 +313,8 @@ final class ProcessTapController {
                             balance: settings.balance,
                             isMono: settings.isMono,
                             nightMode: settings.nightMode,
+                            crossfeed: settings.crossfeed,
+                            delayMs: settings.delayMs,
                             eqActive: eqActive
                         )
                         outPtr[idx] = l
@@ -202,8 +322,14 @@ final class ProcessTapController {
                         if outIdx == 0 {
                             sumSquares += l * l + r * r
                             totalSamples += 2
+                            let bandIdx = (f * 12) / max(1, frameCount)
+                            bands[min(11, bandIdx)] += abs(l) + abs(r)
                         }
                         g += step
+                    }
+
+                    if outIdx == 0 {
+                        clipBuf.appendBatch(outPtr, count: sampleCount)
                     }
                 } else {
                     let step = (targetGain - startGain) / Float(max(1, sampleCount))
@@ -222,8 +348,11 @@ final class ProcessTapController {
 
             if totalSamples > 0 {
                 let rms = sqrtf(sumSquares / Float(totalSamples))
-                // Boost visual sensitivity slightly so typical listening levels animate nicely
-                state.writeVU(min(1.0, rms * 2.4))
+                let norm = Float(max(1, totalSamples / 12))
+                for i in 0..<12 {
+                    bands[i] = min(1.0, (bands[i] / norm) * 2.6)
+                }
+                state.writeMetrics(rms: min(1.0, rms * 2.4), bands: bands)
             }
         }
 

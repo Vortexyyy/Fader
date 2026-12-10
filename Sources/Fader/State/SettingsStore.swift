@@ -1,15 +1,18 @@
 import Foundation
 import ServiceManagement
 
-/// Persists per-device mixes, pinned apps, profiles, and user preferences in UserDefaults.
+/// Persists per-device mixes, pinned/excluded apps, profiles, schedules, and preferences.
 final class SettingsStore {
     private let defaults = UserDefaults.standard
 
     private enum Keys {
         static let deviceMixes = "fader.deviceMixes.v2"
         static let pinnedApps = "fader.pinnedApps.v2"
+        static let excludedApps = "fader.excludedApps.v2"
         static let profiles = "fader.profiles.v2"
         static let autoDucking = "fader.autoDucking.v2"
+        static let nightSchedule = "fader.nightSchedule.v2"
+        static let notchMode = "fader.notchMode.v2"
         static let proMode = "fader.proMode.v2"
         static let onboardingCompleted = "fader.onboardingCompleted.v2"
     }
@@ -17,6 +20,16 @@ final class SettingsStore {
     var autoDuckingEnabled: Bool {
         get { defaults.bool(forKey: Keys.autoDucking) }
         set { defaults.set(newValue, forKey: Keys.autoDucking) }
+    }
+
+    var nightScheduleEnabled: Bool {
+        get { defaults.bool(forKey: Keys.nightSchedule) }
+        set { defaults.set(newValue, forKey: Keys.nightSchedule) }
+    }
+
+    var notchModeEnabled: Bool {
+        get { defaults.bool(forKey: Keys.notchMode) }
+        set { defaults.set(newValue, forKey: Keys.notchMode) }
     }
 
     var proModeEnabled: Bool {
@@ -33,14 +46,9 @@ final class SettingsStore {
         get { SMAppService.mainApp.status == .enabled }
         set {
             do {
-                if newValue {
-                    try SMAppService.mainApp.register()
-                } else {
-                    try SMAppService.mainApp.unregister()
-                }
-            } catch {
-                // Best-effort; requires .app bundle
-            }
+                if newValue { try SMAppService.mainApp.register() }
+                else { try SMAppService.mainApp.unregister() }
+            } catch {}
         }
     }
 
@@ -59,12 +67,19 @@ final class SettingsStore {
     }
 
     func loadPinnedApps() -> Set<String> {
-        let arr = defaults.stringArray(forKey: Keys.pinnedApps) ?? []
-        return Set(arr)
+        Set(defaults.stringArray(forKey: Keys.pinnedApps) ?? [])
     }
 
     func savePinnedApps(_ pinned: Set<String>) {
         defaults.set(Array(pinned), forKey: Keys.pinnedApps)
+    }
+
+    func loadExcludedApps() -> Set<String> {
+        Set(defaults.stringArray(forKey: Keys.excludedApps) ?? [])
+    }
+
+    func saveExcludedApps(_ excluded: Set<String>) {
+        defaults.set(Array(excluded), forKey: Keys.excludedApps)
     }
 
     func loadProfiles() -> [MixerProfile] {
@@ -87,6 +102,7 @@ final class SettingsStore {
             id: "gaming",
             name: "Gaming",
             icon: "gamecontroller.fill",
+            triggerBundleIDs: ["com.valvesoftware.steam", "net.java.openjdk.java"],
             appSettings: [
                 "com.hnc.Discord": SavedAppSettings(volume: 1.2),
                 "com.spotify.client": SavedAppSettings(volume: 0.25)
@@ -96,6 +112,7 @@ final class SettingsStore {
             id: "focus",
             name: "Focus",
             icon: "brain.head.profile",
+            triggerBundleIDs: [],
             appSettings: [
                 "com.google.Chrome": SavedAppSettings(isMuted: true),
                 "com.apple.Safari": SavedAppSettings(isMuted: true),
@@ -106,6 +123,7 @@ final class SettingsStore {
             id: "night",
             name: "Night",
             icon: "moon.stars.fill",
+            triggerBundleIDs: [],
             appSettings: [
                 "com.google.Chrome": SavedAppSettings(volume: 0.7, nightMode: true),
                 "com.apple.Safari": SavedAppSettings(volume: 0.7, nightMode: true),
