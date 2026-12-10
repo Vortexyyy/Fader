@@ -686,7 +686,7 @@ final class AudioEngine {
     }
 
     private func syncTap(for app: AudioApp, duckMultiplier: Float, forceStart: Bool = false) {
-        let needsTap = forceStart || !app.settings.isDefault || duckMultiplier < 0.99
+        let needsTap = forceStart || app.isPlaying || !app.settings.isDefault || duckMultiplier < 0.99
         if !needsTap || app.processObjectIDs.isEmpty {
             if let existing = controllers.removeValue(forKey: app.id) {
                 existing.stop()
