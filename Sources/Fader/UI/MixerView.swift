@@ -130,6 +130,7 @@ struct MixerView: View {
                     }
                 }
                 .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
                 .fixedSize()
                 .help("One-click switch system audio output")
             }
@@ -243,7 +244,7 @@ struct MixerView: View {
                 range: 0...1,
                 isMuted: engine.masterVolume <= 0.005,
                 level: 0,
-                tintColor: .accentColor,
+                tintColor: .white,
                 height: 26,
                 onChange: { engine.setMasterVolume($0) },
                 onToggleMute: {
@@ -416,7 +417,7 @@ struct MixerView: View {
                     }
                     .padding(.vertical, 2)
                 }
-                .frame(height: min(CGFloat(engine.apps.count) * 88, 350))
+                .frame(height: min(CGFloat(engine.apps.count) * 78 + 4, 340))
             }
         }
     }
@@ -522,6 +523,7 @@ struct MixerView: View {
                     .background(.primary.opacity(0.06), in: Circle())
             }
             .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
             .fixedSize()
             .help("Sleep Fade-out Timer")
 
@@ -832,6 +834,7 @@ private struct AppVolumeCard: View {
             .background(Capsule().fill(app.outputDeviceUID == nil ? Color.primary.opacity(0.06) : tintColor.opacity(0.16)))
         }
         .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
         .fixedSize()
     }
 

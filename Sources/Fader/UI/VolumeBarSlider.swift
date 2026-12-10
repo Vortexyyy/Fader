@@ -57,6 +57,22 @@ struct VolumeBarSlider: View {
         return "speaker.wave.3.fill"
     }
 
+    private var iconForeground: Color {
+        if isMuted { return .red }
+        if normalizedValue > 0.12 {
+            return tintColor == .white ? .black.opacity(0.82) : .white
+        }
+        return .secondary
+    }
+
+    private var textForeground: Color {
+        if isMuted { return .secondary }
+        if normalizedValue > 0.82 {
+            return tintColor == .white ? .black.opacity(0.82) : .white
+        }
+        return .secondary
+    }
+
     var body: some View {
         GeometryReader { geo in
             let width = max(geo.size.width, 1)
@@ -108,9 +124,7 @@ struct VolumeBarSlider: View {
                         Button(action: onToggleMute) {
                             Image(systemName: iconName)
                                 .font(.system(size: height * 0.48, weight: .semibold))
-                                .foregroundStyle(
-                                    isMuted ? Color.red : (normalizedValue > 0.12 ? Color.white : Color.secondary)
-                                )
+                                .foregroundStyle(iconForeground)
                                 .symbolEffect(.bounce, value: isMuted)
                                 .contentTransition(.symbolEffect(.replace))
                                 .frame(width: height, height: height)
@@ -120,7 +134,7 @@ struct VolumeBarSlider: View {
                     } else {
                         Image(systemName: iconName)
                             .font(.system(size: height * 0.48, weight: .semibold))
-                            .foregroundStyle(normalizedValue > 0.12 ? Color.white : Color.secondary)
+                            .foregroundStyle(iconForeground)
                             .contentTransition(.symbolEffect(.replace))
                             .frame(width: height, height: height)
                     }
@@ -130,9 +144,7 @@ struct VolumeBarSlider: View {
                     Text(isMuted ? "Muted" : "\(Int(round(value * 100)))%")
                         .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
                         .contentTransition(.numericText())
-                        .foregroundStyle(
-                            isMuted ? Color.secondary : (normalizedValue > 0.82 ? Color.white : Color.secondary)
-                        )
+                        .foregroundStyle(textForeground)
                         .padding(.trailing, 9)
                 }
             }

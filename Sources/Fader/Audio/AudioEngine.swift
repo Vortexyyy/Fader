@@ -225,8 +225,7 @@ final class AudioEngine {
             let rawBundleID = runningApp?.bundleIdentifier ?? "pid.\(pid)"
             guard !excludedApps.contains(rawBundleID) else { continue }
 
-            if isRecording {
-                let recName = runningApp?.localizedName ?? rawBundleID
+            if isRecording, let recName = runningApp?.localizedName, !recName.isEmpty {
                 if !listeningApps.contains(recName) {
                     listeningApps.append(recName)
                 }
